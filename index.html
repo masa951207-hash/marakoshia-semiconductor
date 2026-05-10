@@ -21,12 +21,53 @@ canvas{display:block;box-shadow:0 0 60px #00aeef33,0 0 120px #00aeef11;}
   margin-top:8px;text-align:center;color:#334;font-size:11px;letter-spacing:1px;
   transition:opacity 0.3s;
 }
+/* ── Virtual pad (HTML overlay, touch devices only) ── */
+#vpad{position:absolute;top:0;left:0;right:0;bottom:0;pointer-events:none;display:none;}
+.vbtn{
+  position:absolute;pointer-events:auto;touch-action:none;
+  -webkit-tap-highlight-color:transparent;user-select:none;
+  border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-weight:bold;font-family:'Meiryo','Yu Gothic',sans-serif;
+  background:rgba(0,15,50,0.72);border:2.5px solid rgba(0,130,200,0.55);
+  color:rgba(130,200,255,0.9);box-sizing:border-box;
+}
+.vbtn.active{
+  background:rgba(20,130,255,0.65);border-color:rgba(80,220,255,0.95);
+  color:#fff;box-shadow:0 0 18px rgba(0,180,255,0.65);
+}
+#vbtn-left {left:12px;bottom:14px;width:64px;height:64px;font-size:26px;}
+#vbtn-right{left:86px;bottom:14px;width:64px;height:64px;font-size:26px;}
+#vbtn-jump {right:12px;bottom:10px;width:76px;height:76px;font-size:32px;}
+#vbtn-bias {right:98px;bottom:22px;width:58px;height:58px;font-size:20px;font-family:monospace;}
+#vbtn-pause{right:10px;top:8px;width:40px;height:40px;font-size:16px;opacity:0.8;}
+#vpad.paused .vbtn:not(#vbtn-pause){opacity:0.2;pointer-events:none;}
+#vpad.paused #vbtn-pause{border-color:rgba(100,255,150,0.75);color:rgba(130,255,170,0.95);background:rgba(0,80,30,0.65);}
+/* ── Portrait orientation warning ── */
+#portrait-warn{
+  display:none;position:fixed;top:0;left:0;right:0;bottom:0;
+  background:#04040f;z-index:200;
+  flex-direction:column;align-items:center;justify-content:center;
+  color:#00aeef;font-family:'Meiryo','Yu Gothic',sans-serif;text-align:center;gap:16px;
+}
+@media(orientation:portrait){#portrait-warn{display:flex;}}
 </style>
 </head>
 <body>
 <div id="wrap">
 <canvas id="c"></canvas>
+<div id="vpad">
+  <div class="vbtn" id="vbtn-left">◀</div>
+  <div class="vbtn" id="vbtn-right">▶</div>
+  <div class="vbtn" id="vbtn-jump">↑</div>
+  <div class="vbtn" id="vbtn-bias">X</div>
+  <div class="vbtn" id="vbtn-pause">⏸</div>
+</div>
 <div id="hint">← → 移動 ／ ↑ or Z でジャンプ ／ X でバイアス発動 ／ P でポーズ</div>
+</div>
+<div id="portrait-warn">
+  <div style="font-size:52px;margin-bottom:6px">📱↻</div>
+  <div style="font-size:20px;font-weight:bold">デバイスを横向きにしてください</div>
+  <div style="font-size:13px;color:#446688;margin-top:6px">Please rotate your device</div>
 </div>
 <script>
 // =====================================================================
@@ -82,13 +123,6 @@ function flushJust(){for(const k in just)delete just[k];}
 const isTouchDevice=('ontouchstart' in window)||navigator.maxTouchPoints>0;
 let canvasScale=1;
 
-// Virtual button layout (canvas coordinates 900×540)
-const VBTNS={
-  left: {x:55,  y:492, r:34, key:'ArrowLeft',  label:'◀'},
-  right:{x:134, y:492, r:34, key:'ArrowRight', label:'▶'},
-  jump: {x:802, y:476, r:38, key:'KeyZ',       label:'↑'},
-  bias: {x:878, y:492, r:34, key:'KeyX',       label:'X'},
-};
 
 function resizeCanvas(){
   const scaleX=window.innerWidth/W;
@@ -105,59 +139,59 @@ function resizeCanvas(){
   if(hint) hint.style.display=isTouchDevice?'none':'block';
 }
 
-function getTouchPos(touch){
-  const rect=C.getBoundingClientRect();
-  return{x:(touch.clientX-rect.left)*(W/rect.width),y:(touch.clientY-rect.top)*(H/rect.height)};
-}
-function isOnVBtn(x,y,btn){const dx=x-btn.x,dy=y-btn.y;return dx*dx+dy*dy<btn.r*btn.r;}
-
-function syncVBtns(e){
-  for(const btn of Object.values(VBTNS)) keys[btn.key]=false;
-  for(const t of e.touches){
-    const{x,y}=getTouchPos(t);
-    for(const btn of Object.values(VBTNS)) if(isOnVBtn(x,y,btn)) keys[btn.key]=true;
-  }
-}
-
+// Canvas tap → advance non-game screens (HTML buttons handle gameplay input)
 C.addEventListener('touchstart',e=>{
   e.preventDefault();
-  for(const t of e.changedTouches){
-    const{x,y}=getTouchPos(t);
-    let onBtn=false;
-    for(const btn of Object.values(VBTNS)){
-      if(isOnVBtn(x,y,btn)){just[btn.key]=true; onBtn=true;}
-    }
-    // Tap outside buttons → advance menu screens
-    if(!onBtn&&screen!=='PLAYING'&&screen!=='PAUSED') just['Space']=true;
-  }
-  syncVBtns(e);
+  if(screen!=='PLAYING') just['Space']=true;
 },{passive:false});
-C.addEventListener('touchmove', e=>{e.preventDefault();syncVBtns(e);},{passive:false});
-C.addEventListener('touchend',  e=>{e.preventDefault();syncVBtns(e);},{passive:false});
-C.addEventListener('touchcancel',e=>{e.preventDefault();syncVBtns(e);},{passive:false});
+C.addEventListener('touchmove', e=>{e.preventDefault();},{passive:false});
+C.addEventListener('touchend',  e=>{e.preventDefault();},{passive:false});
+C.addEventListener('touchcancel',e=>{e.preventDefault();},{passive:false});
 
-function drawVirtualButtons(){
+// ── HTML Virtual Pad ─────────────────────────────────────────────────
+let lastVPadScreen='';
+function initVPad(){
   if(!isTouchDevice) return;
-  if(screen!=='PLAYING'&&screen!=='PAUSED') return;
-  ctx.save();
-  for(const btn of Object.values(VBTNS)){
-    const pressed=!!keys[btn.key];
-    ctx.globalAlpha=pressed?0.88:0.48;
-    ctx.beginPath(); ctx.arc(btn.x,btn.y,btn.r,0,Math.PI*2);
-    ctx.fillStyle=pressed?'rgba(30,140,255,0.6)':'rgba(0,15,45,0.7)';
-    ctx.fill();
-    ctx.strokeStyle=pressed?'#55ddff':'#2255aa';
-    ctx.lineWidth=pressed?2.5:1.5;
-    ctx.stroke();
-    ctx.globalAlpha=pressed?1:0.72;
-    ctx.font='bold 21px monospace';
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillStyle=pressed?'#ffffff':'#88bbdd';
-    if(pressed){ctx.shadowColor='#44aaff';ctx.shadowBlur=14;}
-    ctx.fillText(btn.label,btn.x,btn.y);
-    ctx.shadowBlur=0;
-  }
-  ctx.restore();
+  const vpad=document.getElementById('vpad');
+  if(!vpad) return;
+  const touchBtnMap=new Map(); // touchId → key
+  const BTN_CFG=[
+    {id:'vbtn-left', key:'ArrowLeft'},
+    {id:'vbtn-right',key:'ArrowRight'},
+    {id:'vbtn-jump', key:'KeyZ'},
+    {id:'vbtn-bias', key:'KeyX'},
+    {id:'vbtn-pause',key:'KeyP'},
+  ];
+  BTN_CFG.forEach(({id,key})=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    el.addEventListener('touchstart',e=>{
+      e.preventDefault(); e.stopPropagation();
+      for(const t of e.changedTouches) touchBtnMap.set(t.identifier,key);
+      if(!keys[key]) just[key]=true;
+      keys[key]=true;
+      el.classList.add('active');
+    },{passive:false});
+    const release=e=>{
+      e.preventDefault(); e.stopPropagation();
+      for(const t of e.changedTouches) touchBtnMap.delete(t.identifier);
+      if(![...touchBtnMap.values()].includes(key)){
+        keys[key]=false;
+        el.classList.remove('active');
+      }
+    };
+    el.addEventListener('touchend',release,{passive:false});
+    el.addEventListener('touchcancel',release,{passive:false});
+  });
+}
+function updateVPad(){
+  if(!isTouchDevice||screen===lastVPadScreen) return;
+  lastVPadScreen=screen;
+  const vpad=document.getElementById('vpad');
+  if(!vpad) return;
+  if(screen==='PLAYING'){vpad.style.display='block';vpad.classList.remove('paused');}
+  else if(screen==='PAUSED'){vpad.style.display='block';vpad.classList.add('paused');}
+  else vpad.style.display='none';
 }
 
 // ── Utility ──────────────────────────────────────────────────────────
@@ -1673,7 +1707,7 @@ function drawIntro(){
   const blink=Math.floor(screenTimer/25)%2;
   if(blink){
     ctx.font='bold 15px Meiryo'; ctx.fillStyle='#88ccff'; ctx.textAlign='center';
-    ctx.fillText('ENTER / SPACE で開始',W/2,H-30);
+    ctx.fillText(isTouchDevice?'タップして開始':'ENTER / SPACE で開始',W/2,H-30);
   }
 }
 
@@ -1791,7 +1825,7 @@ function drawPaused(){
   ctx.font='bold 40px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillStyle='#ffffff'; ctx.fillText('PAUSE',W/2,H/2-30);
   ctx.font='18px Meiryo'; ctx.fillStyle='#aabbcc';
-  ctx.fillText('P キーで再開',W/2,H/2+20);
+  ctx.fillText(isTouchDevice?'⏸ ボタンまたはタップして再開':'P キーで再開',W/2,H/2+20);
 }
 
 function drawStageClear(){
@@ -1820,7 +1854,7 @@ function drawStageClear(){
 
   if(screenTimer>60&&Math.floor(screenTimer/30)%2){
     ctx.font='bold 16px Meiryo'; ctx.fillStyle='#88ddff';
-    const msg=stageNum<3?'ENTER / SPACE で次のステージへ':'ENTER / SPACE でエンディングへ';
+    const msg=stageNum<3?(isTouchDevice?'タップして次のステージへ':'ENTER / SPACE で次のステージへ'):(isTouchDevice?'タップしてエンディングへ':'ENTER / SPACE でエンディングへ');
     ctx.fillText(msg,W/2,H-50);
   }
 }
@@ -1836,7 +1870,7 @@ function drawGameOver(){
 
   if(Math.floor(screenTimer/30)%2){
     ctx.font='18px Meiryo'; ctx.fillStyle='#aaddff';
-    ctx.fillText('ENTER / SPACE でもう一度',W/2,340);
+    ctx.fillText(isTouchDevice?'タップしてもう一度':'ENTER / SPACE でもう一度',W/2,340);
   }
   ctx.font='13px Meiryo'; ctx.fillStyle='#446';
   ctx.fillText(`※ 電子は再結合してもまた生まれる！あきらめずに！`,W/2,H-50);
@@ -1888,7 +1922,7 @@ function drawEnding(){
 
   if(Math.floor(screenTimer/35)%2){
     ctx.font='bold 15px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#88ccff';
-    ctx.fillText('ENTER / SPACE でタイトルへ',W/2,H-30);
+    ctx.fillText(isTouchDevice?'タップしてタイトルへ':'ENTER / SPACE でタイトルへ',W/2,H-30);
   }
 }
 
@@ -1941,7 +1975,7 @@ function loop(){
 
     case 'PAUSED':
       drawPaused();
-      if(just['KeyP']||just['Escape']||just['Enter']){ screen='PLAYING'; }
+      if(just['KeyP']||just['Escape']||just['Enter']||just['Space']){ screen='PLAYING'; }
       break;
 
     case 'STAGE_CLEAR':
@@ -1972,7 +2006,7 @@ function loop(){
       break;
   }
 
-  drawVirtualButtons();
+  updateVPad();
   flushJust();
   requestAnimationFrame(loop);
 }
@@ -1980,6 +2014,7 @@ function loop(){
 // Init
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
+initVPad();
 loop();
 </script>
 </body>
