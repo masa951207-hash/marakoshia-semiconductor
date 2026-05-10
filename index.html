@@ -1,0 +1,1986 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>マラコシア半導体アドベンチャー ⚡ Semiconductor Adventure</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{
+  width:100%;height:100%;overflow:hidden;
+  touch-action:none;
+  background:#04040f;
+  display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  font-family:'Meiryo','Yu Gothic',sans-serif;
+  user-select:none;
+}
+#wrap{position:relative;display:flex;flex-direction:column;align-items:center;}
+canvas{display:block;box-shadow:0 0 60px #00aeef33,0 0 120px #00aeef11;}
+#hint{
+  margin-top:8px;text-align:center;color:#334;font-size:11px;letter-spacing:1px;
+  transition:opacity 0.3s;
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c"></canvas>
+<div id="hint">← → 移動 ／ ↑ or Z でジャンプ ／ X でバイアス発動 ／ P でポーズ</div>
+</div>
+<script>
+// =====================================================================
+//  マラコシア半導体アドベンチャー  Semiconductor Adventure
+//  A side-scrolling platformer about electrons in semiconductors
+// =====================================================================
+
+const C = document.getElementById('c');
+const ctx = C.getContext('2d');
+const W = C.width  = 900;
+const H = C.height = 540;
+
+// ── Palette ──────────────────────────────────────────────────────────
+const PAL = {
+  bg:         '#05050f',
+  lattice:    '#0d1a2e',
+  ntype:      '#0a1a3a',
+  ptype:      '#2a0a05',
+  depletion:  '#101010',
+  metal:      '#1a1a2a',
+  electron:   '#44aaff',
+  electronGlow:'#0066cc',
+  hole:       '#ff6600',
+  holeGlow:   '#cc3300',
+  photon:     '#ffee44',
+  battery:    '#44ff88',
+  hud:        '#00aeef',
+  text:       '#c8e4ff',
+  dim:        '#334455',
+  gold:       '#ffd700',
+};
+
+// ── 半導体領域の物理説明データ ────────────────────────────────────────
+const REGION_INFO={
+  'n-type':    {concept:'N型半導体 — 電子が多数キャリア',   line1:'燐(P)・砒素(As)をドープ → 自由電子 e⁻ が豊富に存在',  line2:'電子が多く電気が流れやすい。移動速度ボーナス！',col:'#44aaff'},
+  'p-type':    {concept:'P型半導体 — 正孔が多数キャリア',   line1:'ホウ素(B)をドープ → 正孔 h⁺ (電子の空席)が多数存在', line2:'正孔 h⁺ に触れると電子が再結合してミス！',col:'#ff6644'},
+  'depletion': {concept:'空乏層 — キャリアが排除された領域',line1:'PN接合部に形成 / 内蔵電位差 Vbi≈0.7V でキャリア排除', line2:'Xキーで順バイアス必須！バイアスなし2.5秒で消滅！',col:'#aaaaaa'},
+  'p-channel': {concept:'MOSFETチャネル — ゲート電圧で制御',line1:'Vg < Vth : チャネル閉 — P型で電流が流れない',          line2:'Vgアイテムを集めてVg≥Vthにすると反転層が形成！',col:'#ff4488'},
+  'metal':     {concept:'金属電極 / 配線層',                line1:'Al・Cu などの金属で素子間を電気的に接続する',          line2:'ソース/ドレイン電極。半導体の旅のスタート地点！',col:'#99bbee'},
+};
+
+// ── Input ─────────────────────────────────────────────────────────────
+const keys={}, just={};
+addEventListener('keydown',e=>{
+  if(!keys[e.code])just[e.code]=true;
+  keys[e.code]=true;
+  if(['Space','ArrowUp','ArrowDown','KeyX','KeyZ'].includes(e.code))e.preventDefault();
+});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+function flushJust(){for(const k in just)delete just[k];}
+
+// ── Touch / Mobile ───────────────────────────────────────────────────
+const isTouchDevice=('ontouchstart' in window)||navigator.maxTouchPoints>0;
+let canvasScale=1;
+
+// Virtual button layout (canvas coordinates 900×540)
+const VBTNS={
+  left: {x:55,  y:492, r:34, key:'ArrowLeft',  label:'◀'},
+  right:{x:134, y:492, r:34, key:'ArrowRight', label:'▶'},
+  jump: {x:802, y:476, r:38, key:'KeyZ',       label:'↑'},
+  bias: {x:878, y:492, r:34, key:'KeyX',       label:'X'},
+};
+
+function resizeCanvas(){
+  const scaleX=window.innerWidth/W;
+  const scaleY=window.innerHeight/H;
+  canvasScale=Math.min(scaleX,scaleY);
+  const cw=Math.round(W*canvasScale);
+  const ch=Math.round(H*canvasScale);
+  C.style.width=cw+'px';
+  C.style.height=ch+'px';
+  const wrap=document.getElementById('wrap');
+  wrap.style.width=cw+'px';
+  // hide keyboard hint on touch devices
+  const hint=document.getElementById('hint');
+  if(hint) hint.style.display=isTouchDevice?'none':'block';
+}
+
+function getTouchPos(touch){
+  const rect=C.getBoundingClientRect();
+  return{x:(touch.clientX-rect.left)*(W/rect.width),y:(touch.clientY-rect.top)*(H/rect.height)};
+}
+function isOnVBtn(x,y,btn){const dx=x-btn.x,dy=y-btn.y;return dx*dx+dy*dy<btn.r*btn.r;}
+
+function syncVBtns(e){
+  for(const btn of Object.values(VBTNS)) keys[btn.key]=false;
+  for(const t of e.touches){
+    const{x,y}=getTouchPos(t);
+    for(const btn of Object.values(VBTNS)) if(isOnVBtn(x,y,btn)) keys[btn.key]=true;
+  }
+}
+
+C.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches){
+    const{x,y}=getTouchPos(t);
+    let onBtn=false;
+    for(const btn of Object.values(VBTNS)){
+      if(isOnVBtn(x,y,btn)){just[btn.key]=true; onBtn=true;}
+    }
+    // Tap outside buttons → advance menu screens
+    if(!onBtn&&screen!=='PLAYING'&&screen!=='PAUSED') just['Space']=true;
+  }
+  syncVBtns(e);
+},{passive:false});
+C.addEventListener('touchmove', e=>{e.preventDefault();syncVBtns(e);},{passive:false});
+C.addEventListener('touchend',  e=>{e.preventDefault();syncVBtns(e);},{passive:false});
+C.addEventListener('touchcancel',e=>{e.preventDefault();syncVBtns(e);},{passive:false});
+
+function drawVirtualButtons(){
+  if(!isTouchDevice) return;
+  if(screen!=='PLAYING'&&screen!=='PAUSED') return;
+  ctx.save();
+  for(const btn of Object.values(VBTNS)){
+    const pressed=!!keys[btn.key];
+    ctx.globalAlpha=pressed?0.88:0.48;
+    ctx.beginPath(); ctx.arc(btn.x,btn.y,btn.r,0,Math.PI*2);
+    ctx.fillStyle=pressed?'rgba(30,140,255,0.6)':'rgba(0,15,45,0.7)';
+    ctx.fill();
+    ctx.strokeStyle=pressed?'#55ddff':'#2255aa';
+    ctx.lineWidth=pressed?2.5:1.5;
+    ctx.stroke();
+    ctx.globalAlpha=pressed?1:0.72;
+    ctx.font='bold 21px monospace';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle=pressed?'#ffffff':'#88bbdd';
+    if(pressed){ctx.shadowColor='#44aaff';ctx.shadowBlur=14;}
+    ctx.fillText(btn.label,btn.x,btn.y);
+    ctx.shadowBlur=0;
+  }
+  ctx.restore();
+}
+
+// ── Utility ──────────────────────────────────────────────────────────
+function rng(a,b){return a+Math.random()*(b-a);}
+function rngI(a,b){return Math.floor(rng(a,b+1));}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function lerp(a,b,t){return a+(b-a)*t;}
+function overlap(a,b){
+  return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;
+}
+function circRect(cx,cy,cr,rx,ry,rw,rh){
+  const nx=clamp(cx,rx,rx+rw), ny=clamp(cy,ry,ry+rh);
+  return (cx-nx)**2+(cy-ny)**2 < cr*cr;
+}
+
+// ── Camera ───────────────────────────────────────────────────────────
+const cam={x:0,y:0};
+
+// ── Player ───────────────────────────────────────────────────────────
+const player={
+  x:60, y:380,
+  w:22, h:22,
+  vx:0, vy:0,
+  onGround:false,
+  onMetal:false,
+  invincible:0,
+  respawnX:60, respawnY:380,
+  trail:[],
+};
+
+// ── Particle System ───────────────────────────────────────────────────
+const PARTS=[];
+function boom(x,y,col,n=10,spd=4,life=0.9){
+  for(let i=0;i<n;i++){
+    const a=rng(0,Math.PI*2), s=rng(1,spd);
+    PARTS.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      r:rng(2,5),col,life,maxLife:life,decay:rng(0.02,0.04)});
+  }
+}
+function tickParts(){
+  for(let i=PARTS.length-1;i>=0;i--){
+    const p=PARTS[i];
+    p.x+=p.vx; p.y+=p.vy;
+    p.vy+=0.12; p.vx*=0.93; p.vy*=0.93;
+    p.life-=p.decay;
+    if(p.life<=0)PARTS.splice(i,1);
+  }
+}
+function drawParts(){
+  for(const p of PARTS){
+    ctx.globalAlpha=p.life/p.maxLife;
+    ctx.fillStyle=p.col;
+    ctx.beginPath();
+    ctx.arc(p.x-cam.x,p.y-cam.y,p.r*(p.life/p.maxLife),0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+// ── Glow helper ───────────────────────────────────────────────────────
+function drawGlow(x,y,r,col,alpha=0.4){
+  const g=ctx.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,col.replace(')',`,${alpha})`).replace('rgb','rgba'));
+  g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+}
+
+// ── Level Data ────────────────────────────────────────────────────────
+// Platforms: {x,y,w,h,type}
+// Holes:     spawned dynamically
+// Items:     {x,y,type,collected}
+// Regions:   {x,w,type,label,color,desc}
+// Exit:      {x,y,r}
+
+function makeLatticeDecor(regionX, regionW, yBase, count){
+  const pts=[];
+  for(let i=0;i<count;i++) pts.push({x:regionX+rng(20,regionW-20), y:yBase+rng(-180,0)});
+  return pts;
+}
+
+// ── Stage definitions ─────────────────────────────────────────────────
+function buildStage(n){
+  const platforms=[], items=[], holeSpawns=[], regions=[];
+  let exit={x:0,y:0,r:22};
+
+  if(n===1){
+    // Stage 1: nMOSFET 断面構造
+    // [ソース電極] [N+ソース] [Pチャネル/ゲート] [N+ドレイン] [ドレイン電極]
+    regions.push(
+      {x:0,    w:180,  type:'metal',     label:'ソース電極(M)',  col:'#1e2e44', desc:'金属ソース電極'},
+      {x:180,  w:620,  type:'n-type',    label:'N⁺ ソース',     col:'#082040', desc:'Vgアイテム(黄)を4個集めてゲートを開こう！'},
+      {x:800,  w:620,  type:'p-channel', label:'P チャネル',     col:'#1a0830', desc:'Vg≥Vth でN型反転層が形成される'},
+      {x:1420, w:580,  type:'n-type',    label:'N⁺ ドレイン',   col:'#082040', desc:'電子の出口。ここを目指せ！'},
+      {x:2000, w:200,  type:'metal',     label:'ドレイン電極(M)',col:'#1e2e44', desc:''}
+    );
+    // Pシリコン基板（地面）
+    platforms.push({x:0,y:480,w:2200,h:60,type:'solid'});
+    // ゲート酸化膜プラットフォーム（チャネル上部を走るSiO2層）
+    platforms.push({x:800,y:130,w:620,h:22,type:'solid'});
+    // ゲートバリア（Vg不足時にチャネル入口を塞ぐ）
+    // ─ 最大ジャンプ高さ(≈185px)より上に頂点を設ける → y=290
+    platforms.push({x:796,y:152,w:26,h:328,type:'gate',passable:false});
+    // ソース領域のプラットフォーム
+    platforms.push({x:190,y:400,w:130,h:18,type:'solid'});
+    platforms.push({x:330,y:330,w:130,h:18,type:'solid'});
+    platforms.push({x:480,y:395,w:130,h:18,type:'solid'});
+    platforms.push({x:630,y:320,w:140,h:18,type:'solid'});
+    // チャネル内プラットフォーム（ゲートが開いてからのルート）
+    platforms.push({x:840,y:400,w:90, h:18,type:'solid'});
+    platforms.push({x:960,y:340,w:90, h:18,type:'solid'});
+    platforms.push({x:1070,y:410,w:90,h:18,type:'solid'});
+    platforms.push({x:1180,y:350,w:90,h:18,type:'solid'});
+    platforms.push({x:1290,y:405,w:90,h:18,type:'solid'});
+    // ドレイン領域のプラットフォーム
+    platforms.push({x:1440,y:390,w:130,h:18,type:'solid'});
+    platforms.push({x:1600,y:320,w:130,h:18,type:'solid'});
+    platforms.push({x:1760,y:400,w:130,h:18,type:'solid'});
+    platforms.push({x:1900,y:340,w:80, h:18,type:'solid'});
+    // Vgアイテム（ソース領域に4個配置 → 全部集めるとゲートOPEN）
+    items.push({x:240, y:365,type:'gate-v',collected:false,bob:rng(0,Math.PI*2)});
+    items.push({x:375, y:295,type:'gate-v',collected:false,bob:rng(0,Math.PI*2)});
+    items.push({x:520, y:358,type:'gate-v',collected:false,bob:rng(0,Math.PI*2)});
+    items.push({x:670, y:285,type:'gate-v',collected:false,bob:rng(0,Math.PI*2)});
+    // ドレイン側ボーナスアイテム
+    for(let i=0;i<6;i++) items.push({x:1460+i*80,y:rngI(250,370),type:'electron',collected:false,bob:rng(0,Math.PI*2)});
+    for(let i=0;i<2;i++) items.push({x:1530+i*200,y:rngI(270,350),type:'photon',collected:false,bob:rng(0,Math.PI*2)});
+    exit={x:2030,y:420,r:24};
+    const magZones=[
+      {x:1650,y:0,w:200,h:480,fieldDir:+1,strength:0.07,label:'磁場 B⊙ (ホール効果)'},
+    ];
+    return {platforms,items,holeSpawns,regions,exit,magZones,hasGate:true,
+      intro:{title:'ステージ 1：nMOSFET',
+             lines:['Metal-Oxide-Semiconductor Field Effect Transistor',
+                    'ゲート電圧(Vg)がチャネルのON/OFFを制御する！',
+                    '黄色いVgアイテムを4個集めてゲートを開こう',
+                    'Vg≥閾値電圧(Vth) → チャネルに反転層が形成される'],
+             color:'#2255cc'},
+      clear:'MOSFETはVg≥Vthでチャネルに「電子の反転層」が形成される。\nこのON/OFFスイッチがCMOS論理回路の基本原理！'
+    };
+  }
+
+  if(n===2){
+    // Stage 2: P-N接合 + フォトリソグラフィ + 多層配線
+    regions.push(
+      {x:0,    w:200,  type:'metal',     label:'電極',        col:'#22334a', desc:''},
+      {x:200,  w:1100, type:'n-type',    label:'N型半導体',   col:PAL.ntype, desc:'hν(紫)を5個集めてフォトレジストを溶かせ！'},
+      {x:1300, w:500,  type:'depletion', label:'空乏層',      col:PAL.depletion, desc:'内蔵電場が電子を破壊！Xキーでバイアス発動が必須！'},
+      {x:1800, w:1100, type:'p-type',    label:'P型半導体',   col:PAL.ptype, desc:'正孔(ホール)が多い。注意！'},
+      {x:2900, w:200,  type:'metal',     label:'電極',        col:'#22334a', desc:''}
+    );
+    platforms.push({x:0,y:480,w:3100,h:60,type:'solid'});
+    // フォトレジストバリア（N型⇔空乏層の境界）
+    platforms.push({x:1296,y:152,w:22,h:328,type:'resist',passable:false});
+    const pdata=[
+      [250,380,160],[480,310,140],[700,390,140],[950,280,140],[1150,370,100],
+      // depletion platforms - sparse
+      [1320,400,60],[1450,340,60],[1580,410,60],[1700,350,60],
+      // p-type
+      [1820,380,120],[2000,300,120],[2200,380,120],[2400,290,120],[2600,370,120],[2750,300,120],
+    ];
+    for(const [x,y,w] of pdata) platforms.push({x,y,w,h:18,type:'solid'});
+    // 多層配線(N型領域 M1/M2, P型領域 M1/M2)
+    platforms.push({x:390,y:348,w:110,h:14,type:'metal-trace',layer:1});
+    platforms.push({x:840,y:248,w:110,h:14,type:'metal-trace',layer:2});
+    platforms.push({x:1850,y:355,w:110,h:14,type:'metal-trace',layer:1});
+    platforms.push({x:2300,y:265,w:110,h:14,type:'metal-trace',layer:2});
+    // Items
+    for(let i=0;i<8;i++) items.push({x:280+i*120,y:rngI(220,360),type:'electron',collected:false,bob:rng(0,Math.PI*2)});
+    for(let i=0;i<3;i++) items.push({x:350+i*400,y:rngI(230,350),type:'photon',collected:false,bob:rng(0,Math.PI*2)});
+    // Batteries in N-type (for bias energy)
+    for(let i=0;i<4;i++) items.push({x:280+i*220,y:rngI(240,340),type:'battery',collected:false,bob:rng(0,Math.PI*2)});
+    // UV光子アイテム（N型全域に5個、各台の正面上方に固定配置）
+    // x,y は各プラットフォームの上方の空中 → 台の下や台の内部には入らない
+    const uvPos=[[310,335],[540,268],[740,350],[985,238],[1190,328]];
+    for(const [ux,uy] of uvPos) items.push({x:ux,y:uy,type:'uv-photon',collected:false,bob:rng(0,Math.PI*2)});
+    // Hole spawners in P-type（間隔を広げ密度を下げる）
+    for(let i=0;i<4;i++) holeSpawns.push({x:1860+i*260, interval:160+i*35, timer:i*80});
+    exit={x:2920,y:420,r:24};
+    const magZones=[
+      {x:600,  y:0, w:190, h:480, fieldDir:+1, strength:0.055, label:'磁場 B⊙ (表向き)'},
+      {x:2660, y:0, w:190, h:480, fieldDir:-1, strength:0.055, label:'磁場 B⊗ (裏向き)'},
+    ];
+    return {platforms,items,holeSpawns,regions,exit,magZones,
+      intro:{title:'ステージ 2：PN接合ダイオード断面',
+             lines:['ウエハー製造プロセス：フォトリソグラフィ・多層配線を体験！',
+                    '紫のhν(UV光子)を5個集めてフォトレジストを溶かせ！',
+                    '空乏層はXキーで順バイアスを発動して突破せよ！',
+                    '金色のM1/M2配線プラットフォームは移動速度アップ！',
+                    'P型ホール(正孔)に触れると再結合して1ミス！'],
+             color:'#aa5500'},
+      clear:'フォトリソグラフィ：UV光でレジストを感光させパターンを焼き付ける。\n多層配線(M1/M2/M3)で回路間を接続し、集積回路を完成させる！'
+    };
+  }
+
+  if(n===3){
+    // Stage 3: NPN トランジスタ
+    regions.push(
+      {x:0,    w:200,  type:'metal',     label:'電源',        col:'#22334a', desc:''},
+      {x:200,  w:900,  type:'n-type',    label:'エミッタ(N)', col:PAL.ntype, desc:'NPN型トランジスタのエミッタ領域'},
+      {x:1100, w:350,  type:'depletion', label:'EB接合',      col:PAL.depletion, desc:'内蔵電場が電子を消滅！バイアス必須！'},
+      {x:1450, w:500,  type:'p-type',    label:'ベース(P)',   col:PAL.ptype, desc:'薄いP型層。ここを突破が鍵！'},
+      {x:1950, w:350,  type:'depletion', label:'BC接合',      col:PAL.depletion, desc:'内蔵電場が電子を消滅！バイアス必須！'},
+      {x:2300, w:800,  type:'n-type',    label:'コレクタ(N)', col:PAL.ntype, desc:'コレクタ領域。ゴールはここだ！'},
+      {x:3100, w:200,  type:'metal',     label:'出力',        col:'#22334a', desc:''}
+    );
+    platforms.push({x:0,y:480,w:3300,h:60,type:'solid'});
+    const pdata=[
+      [250,380,140],[450,310,120],[700,390,120],[900,280,120],
+      // EB depletion - narrow platforms
+      [1110,420,50],[1200,360,50],[1290,420,50],[1380,360,50],
+      // Base P-type - tricky
+      [1460,390,100],[1580,310,100],[1700,400,100],[1800,330,80],[1870,420,80],
+      // BC depletion
+      [1960,400,50],[2060,350,50],[2150,410,50],[2240,360,50],
+      // Collector - easy
+      [2310,380,140],[2500,310,120],[2700,380,120],[2900,300,100],
+    ];
+    for(const [x,y,w] of pdata) platforms.push({x,y,w,h:18,type:'solid'});
+    // 多層配線（エミッタN領域・コレクタN領域）
+    platforms.push({x:360,y:350,w:80,h:14,type:'metal-trace',layer:1});
+    platforms.push({x:760,y:358,w:80,h:14,type:'metal-trace',layer:2});
+    platforms.push({x:2400,y:350,w:80,h:14,type:'metal-trace',layer:1});
+    platforms.push({x:2780,y:265,w:80,h:14,type:'metal-trace',layer:3});
+    for(let i=0;i<6;i++) items.push({x:280+i*110,y:rngI(220,350),type:'electron',collected:false,bob:rng(0,Math.PI*2)});
+    for(let i=0;i<3;i++) items.push({x:2350+i*150,y:rngI(220,350),type:'electron',collected:false,bob:rng(0,Math.PI*2)});
+    for(let i=0;i<5;i++) items.push({x:300+i*170,y:rngI(230,340),type:'battery',collected:false,bob:rng(0,Math.PI*2)});
+    for(let i=0;i<2;i++) items.push({x:2380+i*250,y:rngI(240,340),type:'photon',collected:false,bob:rng(0,Math.PI*2)});
+    // ベースP型領域の補給バッテリー（EB→BC空乏層の間に挟まれた唯一の充電機会）
+    items.push({x:1628,y:272,type:'battery',collected:false,bob:rng(0,Math.PI*2)});
+    // イオン注入アイテム（ベースP領域に3個）
+    items.push({x:1510,y:355,type:'ion-n',collected:false,bob:rng(0,Math.PI*2)});
+    items.push({x:1630,y:275,type:'ion-n',collected:false,bob:rng(0,Math.PI*2)});
+    items.push({x:1760,y:385,type:'ion-n',collected:false,bob:rng(0,Math.PI*2)});
+    // Holes in Base (P)
+    for(let i=0;i<4;i++) holeSpawns.push({x:1470+i*100, interval:90+i*20, timer:i*40});
+    exit={x:3100,y:420,r:24};
+    const magZones=[
+      {x:400,  y:0, w:200, h:480, fieldDir:+1, strength:0.09, label:'磁場 B⊙ (表向き)'},
+      {x:2450, y:0, w:200, h:480, fieldDir:-1, strength:0.09, label:'磁場 B⊗ (裏向き)'},
+    ];
+    return {platforms,items,holeSpawns,regions,exit,magZones,
+      intro:{title:'ステージ 3：NPNバイポーラトランジスタ断面',
+             lines:['ウエハーに拡散・イオン注入で形成されるNPN-BJT断面！',
+                    'エミッタ(N⁺) ─ EB空乏層 ─ ベース(P) ─ BC空乏層 ─ コレクタ(N)',
+                    'ベースのシアンN⁺アイテム=イオン注入！P→N型を6秒変換。',
+                    'M1/M2/M3金属配線プラットフォームで速く移動できる！',
+                    '磁場ゾーンあり。ホール効果に注意！'],
+             color:'#7700aa'},
+      clear:'イオン注入：不純物イオンをウエハーに打ち込みドーピングする技術。\nNPN-BJTはエミッタ→ベース→コレクタと電子が流れ電流を増幅する！'
+    };
+  }
+}
+
+// ── Hole class ────────────────────────────────────────────────────────
+class Hole{
+  constructor(x,y){
+    this.x=x; this.y=y;
+    this.r=10;
+    this.vx=rng(-1.5,1.5); this.vy=0;
+    this.timer=0;
+    this.glow=rng(0,Math.PI*2);
+    this.alive=true;
+  }
+  update(platforms){
+    this.timer++;
+    this.glow+=0.08;
+    // Drift toward player
+    const dx=(player.x+player.w/2)-this.x;
+    const dy=(player.y+player.h/2)-this.y;
+    const dist=Math.sqrt(dx*dx+dy*dy);
+    if(dist<200){
+      this.vx+=dx/dist*0.04;
+      this.vy+=dy/dist*0.04;
+    }
+    this.vx*=0.96; this.vy*=0.96;
+    this.vx=clamp(this.vx,-2,2); this.vy=clamp(this.vy,-2,2);
+    this.x+=this.vx; this.y+=this.vy;
+    this.vy+=0.25; // gravity
+
+    // Platform collision
+    let onGround=false;
+    for(const p of platforms){
+      if(circRect(this.x,this.y,this.r,p.x,p.y,p.w,p.h)){
+        // push out
+        if(this.vy>0&&this.y<p.y+p.h/2){this.y=p.y-this.r;this.vy*=-0.4;onGround=true;}
+        else if(this.vy<0&&this.y>p.y+p.h/2){this.y=p.y+p.h+this.r;this.vy*=-0.4;}
+        else{this.vx*=-0.6;}
+      }
+    }
+    if(this.y+this.r>480){this.y=480-this.r;this.vy*=-0.3;onGround=true;}
+    if(this.x<0){this.x=0;this.vx=Math.abs(this.vx);}
+  }
+  draw(){
+    const sx=this.x-cam.x, sy=this.y-cam.y;
+    const pulse=0.7+(Math.sin(this.glow)*0.3);
+    // Glow
+    const g=ctx.createRadialGradient(sx,sy,0,sx,sy,this.r*3);
+    g.addColorStop(0,`rgba(255,100,0,${0.3*pulse})`);
+    g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(sx,sy,this.r*3,0,Math.PI*2); ctx.fill();
+    // Core
+    ctx.fillStyle=PAL.hole;
+    ctx.beginPath(); ctx.arc(sx,sy,this.r*pulse,0,Math.PI*2); ctx.fill();
+    // Inner ring (hole = empty)
+    ctx.strokeStyle='#ff9944';
+    ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(sx,sy,this.r*0.5*pulse,0,Math.PI*2); ctx.stroke();
+    // h+ label
+    ctx.fillStyle='#ffcc88';
+    ctx.font='bold 8px Meiryo';
+    ctx.textAlign='center';
+    ctx.textBaseline='middle';
+    ctx.fillText('h⁺',sx,sy);
+  }
+}
+
+// ── Game ──────────────────────────────────────────────────────────────
+let GS={};  // game screen state
+let stageData={};
+let holes=[];
+let frame=0;
+
+// Stage-level vars
+let score=0, lives=3, stageNum=1, hiScore=0;
+let biasEnergy=0;
+const MAX_BIAS=100;
+let gateVoltage=0;      // 収集したVgアイテム数
+let gateOpen=false;     // ゲート(チャネル)が開いているか
+const GATE_THRESHOLD=4; // 開くのに必要なVg数
+
+// フォトリソグラフィ
+let uvEnergy=0;       // 収集したhν(UV光子)数
+let resistOpen=false; // フォトレジストが溶解済みか
+const UV_THRESHOLD=5; // レジストを開くのに必要なhν数
+// イオン注入
+let ionTimer=0;             // 効果残時間(フレーム)
+let ionAffectedRegion=null; // 注入された領域参照
+const ION_DURATION=360;     // 効果持続時間(6秒@60fps)
+// 空乏層電場ダメージ
+let depletionTimer=0;               // バイアスなし滞在フレーム数
+const DEPLETION_DAMAGE_INTERVAL=150; // ダメージまでの猶予(2.5秒@60fps)
+// 教育情報システム
+let regionCard=null;        // 現在表示中の領域説明カード
+let shownRegions=new Set(); // 今ステージで既に表示した領域タイプ
+let lastRegionType='';      // 直前の領域タイプ（変化検知用）
+let floatTexts=[];          // アイテム収集時のフロートテキスト
+
+// Screens
+let screen='TITLE'; // TITLE INTRO PLAYING PAUSED STAGE_CLEAR GAMEOVER ENDING
+let screenTimer=0;
+let introPage=0;
+
+function startGame(){
+  score=0; lives=3; stageNum=1; biasEnergy=0;
+  loadStage(1);
+  screen='INTRO'; screenTimer=0; introPage=0;
+}
+
+function loadStage(n){
+  stageData=buildStage(n);
+  holes=[];
+  PARTS.length=0;
+  cam.x=0; cam.y=0;
+  biasEnergy=0;
+  gateVoltage=0;
+  gateOpen=false;
+  uvEnergy=0;
+  resistOpen=false;
+  ionTimer=0;
+  ionAffectedRegion=null;
+  depletionTimer=0;
+  regionCard=null;
+  shownRegions=new Set();
+  lastRegionType='';
+  floatTexts=[];
+  player.onMetal=false;
+  // Place player at start
+  player.x=60; player.y=380;
+  player.vx=0; player.vy=0;
+  player.onGround=false;
+  player.invincible=60;
+  player.trail=[];
+  player.respawnX=60; player.respawnY=380;
+}
+
+function getRegionAt(wx){
+  for(const r of stageData.regions) if(wx>=r.x&&wx<r.x+r.w) return r;
+  return null;
+}
+
+function getCurrentRegion(){
+  return getRegionAt(player.x+player.w/2);
+}
+
+function openGate(){
+  gateOpen=true;
+  // ゲートプラットフォームを通過可能に
+  for(const p of stageData.platforms) if(p.type==='gate') p.passable=true;
+  // p-channelをn-type(反転層)に変換
+  for(const r of stageData.regions) if(r.type==='p-channel'){
+    r.type='n-type'; r.col=PAL.ntype;
+    r.label='チャネル (反転層)'; r.desc='Vg≥Vthで電子の反転層が形成された！';
+  }
+  // ゲートが開いた瞬間の演出
+  const gp=stageData.platforms.find(p=>p.type==='gate');
+  if(gp) boom(gp.x+gp.w/2, gp.y+gp.h/2, '#ffe066', 24, 7, 1.0);
+  const gpx=gp?gp.x+gp.w/2:player.x+player.w/2;
+  const gpy=gp?gp.y+gp.h/2:player.y;
+  pushFloatText(gpx,gpy,['Vg ≥ Vth  反転層が形成された！','P型チャネルに電子の海(反転層)が出現！','nMOSFETがONになり電流が流れる！'],'#44ff88');
+}
+
+function openResist(){
+  resistOpen=true;
+  for(const p of stageData.platforms) if(p.type==='resist') p.passable=true;
+  const rp=stageData.platforms.find(p=>p.type==='resist');
+  if(rp) boom(rp.x+rp.w/2,rp.y+rp.h/2,'#cc88ff',24,6,1.0);
+  const rpx=rp?rp.x+rp.w/2:player.x+player.w/2;
+  const rpy=rp?rp.y+rp.h/2:player.y;
+  pushFloatText(rpx,rpy,['フォトレジスト現像完了！','UV光子で感光したレジストが溶解！','パターン開口 → 次工程(エッチング等)へ'],'#cc88ff');
+}
+
+function applyIonImplant(){
+  const cr=getCurrentRegion();
+  if(!cr||cr.type!=='p-type') return;
+  if(ionAffectedRegion===cr) return; // already active
+  ionAffectedRegion=cr;
+  cr._origType=cr.type; cr._origCol=cr.col; cr._origLabel=cr.label;
+  cr.type='n-type'; cr.col='#0a2848'; cr.label='イオン注入N型';
+  ionTimer=ION_DURATION;
+  boom(player.x+player.w/2,player.y+player.h/2,'#00ffcc',18,5,1.0);
+}
+
+function tickIonImplant(){
+  if(ionTimer<=0) return;
+  ionTimer--;
+  if(ionTimer===0&&ionAffectedRegion){
+    ionAffectedRegion.type=ionAffectedRegion._origType;
+    ionAffectedRegion.col=ionAffectedRegion._origCol;
+    ionAffectedRegion.label=ionAffectedRegion._origLabel;
+    ionAffectedRegion=null;
+  }
+}
+
+// ── 教育システム ──────────────────────────────────────────────────────
+
+function checkRegionEntry(){
+  const reg=getCurrentRegion();
+  if(!reg) return;
+  if(reg.type===lastRegionType) return;
+  lastRegionType=reg.type;
+  if(shownRegions.has(reg.type)) return; // 同ステージ内で既に表示済み
+  shownRegions.add(reg.type);
+  const info=REGION_INFO[reg.type];
+  if(!info) return;
+  regionCard={title:reg.label,concept:info.concept,line1:info.line1,line2:info.line2,col:info.col,timer:0,maxTimer:260};
+}
+
+function tickRegionCard(){
+  if(!regionCard) return;
+  regionCard.timer++;
+  if(regionCard.timer>regionCard.maxTimer) regionCard=null;
+}
+
+function drawRegionCard(){
+  if(!regionCard) return;
+  const pw=296,ph=122,py=44;
+  const prog=Math.min(regionCard.timer/18,1,(regionCard.maxTimer-regionCard.timer)/18);
+  if(prog<=0) return;
+  const px=W-pw-10+(1-prog)*320;
+  ctx.save();
+  ctx.globalAlpha=Math.min(prog*2,1);
+  roundRect(ctx,px,py,pw,ph,12);
+  ctx.fillStyle='rgba(0,10,28,0.94)'; ctx.fill();
+  // 左側カラーアクセントバー
+  ctx.fillStyle=regionCard.col; ctx.fillRect(px,py,4,ph);
+  ctx.strokeStyle=regionCard.col+'44'; ctx.lineWidth=1.5;
+  roundRect(ctx,px,py,pw,ph,12); ctx.stroke();
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  // ラベル
+  ctx.font='bold 8px monospace'; ctx.fillStyle=regionCard.col+'bb';
+  ctx.fillText('NOW ENTERING',px+12,py+10);
+  // 領域名
+  ctx.font='bold 15px Meiryo'; ctx.fillStyle='#ffffff';
+  ctx.fillText(regionCard.title,px+12,py+24);
+  // 区切り線
+  const sg=ctx.createLinearGradient(px+12,0,px+pw-12,0);
+  sg.addColorStop(0,regionCard.col+'88'); sg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.strokeStyle=sg; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(px+12,py+46); ctx.lineTo(px+pw-12,py+46); ctx.stroke();
+  // 物理コンセプト
+  ctx.font='bold 10px Meiryo'; ctx.fillStyle=regionCard.col+'cc';
+  ctx.fillText(regionCard.concept,px+12,py+52);
+  // 説明行
+  ctx.font='10px Meiryo'; ctx.fillStyle='#99bbcc';
+  ctx.fillText(regionCard.line1,px+12,py+68);
+  // ゲームヒント
+  ctx.font='bold 10px Meiryo'; ctx.fillStyle='#ffdd88bb';
+  ctx.fillText('▶ '+regionCard.line2,px+12,py+86);
+  // 残り時間
+  ctx.font='8px Meiryo'; ctx.textAlign='right'; ctx.fillStyle='#334455';
+  ctx.fillText(Math.ceil((regionCard.maxTimer-regionCard.timer)/60)+'s',px+pw-8,py+110);
+  ctx.restore();
+}
+
+function pushFloatText(wx,wy,lines,col='#ffffff'){
+  floatTexts.push({wx,wy,lines,col,timer:0,maxTimer:180});
+}
+
+function tickFloatTexts(){
+  for(let i=floatTexts.length-1;i>=0;i--){
+    floatTexts[i].timer++;
+    if(floatTexts[i].timer>floatTexts[i].maxTimer) floatTexts.splice(i,1);
+  }
+}
+
+function drawFloatTexts(){
+  for(const ft of floatTexts){
+    const pct=ft.timer/ft.maxTimer;
+    const alpha=pct<0.12?pct/0.12:pct>0.72?(1-pct)/0.28:1;
+    if(alpha<=0) continue;
+    const sx=ft.wx-cam.x;
+    const sy=ft.wy-cam.y-ft.timer*0.5-20;
+    if(sx<-60||sx>W+60) continue;
+    ctx.save();
+    ctx.globalAlpha=alpha*0.96;
+    // ボックスサイズ計算
+    ctx.font='bold 11px Meiryo';
+    const maxW=Math.max(...ft.lines.map((l,i)=>{ctx.font=i===0?'bold 11px Meiryo':'10px Meiryo';return ctx.measureText(l).width;}))+22;
+    const bh=ft.lines.length*16+10;
+    const bx=sx-maxW/2, by=sy-bh/2;
+    roundRect(ctx,bx,by,maxW,bh,8);
+    ctx.fillStyle='rgba(0,12,32,0.92)'; ctx.fill();
+    ctx.strokeStyle=ft.col+'66'; ctx.lineWidth=1; ctx.stroke();
+    ft.lines.forEach((line,i)=>{
+      ctx.font=i===0?'bold 11px Meiryo':'10px Meiryo';
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillStyle=i===0?ft.col:i===ft.lines.length-1?'#ffdd8899':'#99bbcc';
+      ctx.fillText(line,sx,by+10+i*16);
+    });
+    ctx.restore();
+  }
+}
+
+function updateDepletion(){
+  const reg=getCurrentRegion();
+  const inDep=reg&&reg.type==='depletion';
+  const biasOn=keys['KeyX']&&biasEnergy>0;
+  // 無敵中はタイマーリセット（ダメージ直後の猶予）
+  if(inDep&&!biasOn&&player.invincible===0){
+    depletionTimer++;
+    if(depletionTimer>=DEPLETION_DAMAGE_INTERVAL){
+      depletionTimer=0;
+      // 内蔵電場による電子消滅エフェクト
+      boom(player.x+player.w/2,player.y+player.h/2,'#ff6600',16,5,0.9);
+      boom(player.x+player.w/2,player.y+player.h/2,'#ffffff',6,3,0.6);
+      hitPlayer();
+    }
+  } else {
+    depletionTimer=0;
+  }
+}
+
+function getMagZone(wx,wy){
+  if(!stageData.magZones) return null;
+  for(const mz of stageData.magZones){
+    if(wx>=mz.x&&wx<mz.x+mz.w&&wy>=mz.y&&wy<mz.y+mz.h) return mz;
+  }
+  return null;
+}
+
+// Player update
+const TRAIL_LEN=14;
+function updatePlayerPhysics(){
+  // Input
+  let mx=0;
+  if(keys['ArrowLeft']||keys['KeyA']) mx=-1;
+  if(keys['ArrowRight']||keys['KeyD']) mx=1;
+  const doJump=(just['ArrowUp']||just['KeyW']||just['KeyZ'])&&player.onGround;
+  const doBias=keys['KeyX']&&biasEnergy>0;
+
+  // Region effect
+  const reg=getCurrentRegion();
+  const rtype=reg?reg.type:'none';
+  let speedMul=1, gravMul=1;
+  if(rtype==='n-type'){speedMul=1.15;}
+  if(rtype==='depletion'&&!doBias){speedMul=0.45;gravMul=0.6;}
+  if(rtype==='p-type'){speedMul=0.85;}
+  if(rtype==='p-channel'){
+    if(gateOpen){speedMul=1.2;}          // 反転層 → 高速
+    else{speedMul=0.28;gravMul=0.45;}    // チャネル閉 → 極端に遅い
+  }
+  if(player.onMetal) speedMul*=1.35;    // 多層配線上 → 高速
+
+  // Bias consumption
+  if(doBias&&rtype==='depletion'){
+    biasEnergy=Math.max(0,biasEnergy-0.35);
+    boom(player.x+player.w/2,player.y+player.h/2,'#44ff88',2,2,0.5);
+  }
+
+  // 空乏層の内蔵電場：バイアスなしだと電子が押し戻される（逆電場）
+  if(rtype==='depletion'&&!doBias) player.vx-=0.12;
+
+  // Horizontal - inertia
+  const topSpeed=3.5*speedMul;
+  if(mx!==0){
+    // 地上:素早く加速、空中:ゆっくり加速(慣性)
+    const accel=player.onGround?0.35:0.12;
+    player.vx=lerp(player.vx, mx*topSpeed, accel);
+  } else {
+    // 地上:素早く減速、空中:ゆっくり減速(慣性)
+    const friction=player.onGround?0.70:0.94;
+    player.vx*=friction;
+  }
+  player.vx=clamp(player.vx,-topSpeed,topSpeed);
+
+  // Jump
+  if(doJump){
+    player.vy=-10.5;
+    boom(player.x+player.w/2,player.y+player.h,'#88ccff',5,2.5,0.7);
+  }
+
+  // Gravity
+  player.vy+=0.45*gravMul;
+  player.vy=clamp(player.vy,-15,15);
+
+  // Magnetic (Lorentz) force: F = -e(v × B), screen coords (y down)
+  // B⊙ out of screen (fieldDir=+1): moving right → pushed up; moving down → pushed right
+  const mz=getMagZone(player.x+player.w/2, player.y+player.h/2);
+  if(mz){
+    const Bz=mz.fieldDir*mz.strength;
+    const oldVx=player.vx;
+    player.vx +=  Bz*player.vy;
+    player.vy += -Bz*oldVx;
+  }
+
+  // Move X
+  player.x+=player.vx;
+  player.x=Math.max(0,player.x);
+
+  // X collision
+  for(const p of stageData.platforms){
+    if(p.type==='gate'&&(gateOpen||p.passable)) continue;
+    if(p.type==='resist'&&(resistOpen||p.passable)) continue;
+    if(overlap(player,p)){
+      if(player.vx>0) player.x=p.x-player.w;
+      else            player.x=p.x+p.w;
+      player.vx=0;
+    }
+  }
+
+  // Move Y
+  player.y+=player.vy;
+  player.onGround=false;
+  player.onMetal=false;
+
+  // Y collision
+  for(const p of stageData.platforms){
+    if(p.type==='gate'&&(gateOpen||p.passable)) continue;
+    if(p.type==='resist'&&(resistOpen||p.passable)) continue;
+    if(overlap(player,p)){
+      if(player.vy>=0&&player.y+player.h-player.vy<=p.y+1){
+        player.y=p.y-player.h;
+        player.vy=0; player.onGround=true;
+        if(p.type==='metal-trace') player.onMetal=true;
+      } else if(player.vy<0){
+        player.y=p.y+p.h; player.vy=0;
+      } else {
+        player.y=p.y-player.h;
+        player.vy=0; player.onGround=true;
+      }
+    }
+  }
+
+  // Floor
+  if(player.y+player.h>480){
+    player.y=480-player.h; player.vy=0; player.onGround=true;
+  }
+  if(player.y<0){player.y=0;player.vy=0;}
+
+  // Trail
+  player.trail.unshift({x:player.x+player.w/2, y:player.y+player.h/2});
+  if(player.trail.length>TRAIL_LEN) player.trail.pop();
+
+  // Invincible
+  if(player.invincible>0) player.invincible--;
+}
+
+function updateItems(){
+  for(const it of stageData.items){
+    if(it.collected) continue;
+    it.bob+=0.07;
+    const dx=(player.x+player.w/2)-(it.x);
+    const dy=(player.y+player.h/2)-(it.y+Math.sin(it.bob)*5);
+    if(dx*dx+dy*dy<(player.w/2+10)**2){
+      it.collected=true;
+      if(it.type==='electron'){
+        score+=100; boom(it.x,it.y,PAL.electron,8,3);
+        pushFloatText(it.x,it.y,['自由電子 e⁻  +100pt','N型の多数キャリア。導電の主役！'],PAL.electron);
+      }
+      if(it.type==='photon'){
+        score+=50; boom(it.x,it.y,PAL.photon,10,4);
+        pushFloatText(it.x,it.y,['光子 γ  +50pt','エネルギー E = hν。電子-正孔対を生成！'],PAL.photon);
+      }
+      if(it.type==='battery'){
+        biasEnergy=Math.min(MAX_BIAS,biasEnergy+30); boom(it.x,it.y,PAL.battery,8,3);
+        pushFloatText(it.x,it.y,['バイアスエネルギー +30','順バイアス = 空乏層の内蔵電場を打ち消す！','Xキーで空乏層を突破できる！'],PAL.battery);
+      }
+      if(it.type==='gate-v'){
+        score+=80; gateVoltage++;
+        boom(it.x,it.y,'#ffe066',10,3.5,0.9);
+        pushFloatText(it.x,it.y,[
+          `Vg ゲート電圧 (${gateVoltage}/${GATE_THRESHOLD})`,
+          gateVoltage<GATE_THRESHOLD?'MOSFETの閾値電圧Vthに近づいた！':'Vg≥Vth 達成！チャネルON指令！'
+        ],'#ffe066');
+        if(gateVoltage>=GATE_THRESHOLD&&!gateOpen) openGate();
+      }
+      if(it.type==='uv-photon'){
+        score+=60; uvEnergy++;
+        boom(it.x,it.y,'#9944ff',12,4,0.9);
+        pushFloatText(it.x,it.y,[
+          `UV光子 hν  取得 (${uvEnergy}/${UV_THRESHOLD})`,
+          'フォトレジストに照射→感光→パターン形成！'
+        ],'#cc88ff');
+        if(uvEnergy>=UV_THRESHOLD&&!resistOpen) openResist();
+      }
+      if(it.type==='ion-n'){
+        score+=120;
+        boom(it.x,it.y,'#00ffcc',14,4,1.0);
+        pushFloatText(it.x,it.y,['N⁺ イオン注入！','高エネルギーN⁺イオンをP型にドープ！','6秒間N型変換 → 正孔の発生を抑制！'],'#00ffcc');
+        applyIonImplant();
+      }
+    }
+  }
+}
+
+function updateHoles(){
+  // Spawn
+  for(const sp of stageData.holeSpawns){
+    // イオン注入中はその領域でのスポーン停止
+    if(ionTimer>0&&ionAffectedRegion&&sp.x>=ionAffectedRegion.x&&sp.x<ionAffectedRegion.x+ionAffectedRegion.w){
+      sp.timer=sp.interval; continue;
+    }
+    sp.timer--;
+    if(sp.timer<=0){
+      holes.push(new Hole(sp.x+rng(-30,30), 440));
+      sp.timer=sp.interval;
+    }
+  }
+  // Update
+  for(let i=holes.length-1;i>=0;i--){
+    holes[i].update(stageData.platforms);
+    // Kill if too far left
+    if(holes[i].x<cam.x-100) holes.splice(i,1);
+  }
+  // Collision with player
+  if(player.invincible===0){
+    for(const h of holes){
+      if(circRect(h.x,h.y,h.r,player.x,player.y,player.w,player.h)){
+        hitPlayer(); return;
+      }
+    }
+  }
+}
+
+function hitPlayer(){
+  boom(player.x+player.w/2,player.y+player.h/2,'#ff4444',16,6);
+  lives--;
+  player.invincible=180;
+  player.vx=0; player.vy=-8;
+  player.x=player.respawnX; player.y=player.respawnY;
+  player.trail=[];
+  // 死亡時にバッテリーを再出現させる
+  for(const it of stageData.items) if(it.type==='battery') it.collected=false;
+  if(lives<=0){screen='GAMEOVER';screenTimer=0;}
+}
+
+function checkExit(){
+  const ex=stageData.exit;
+  const dx=(player.x+player.w/2)-ex.x;
+  const dy=(player.y+player.h/2)-ex.y;
+  if(dx*dx+dy*dy<(ex.r+player.w/2)**2){
+    screen='STAGE_CLEAR'; screenTimer=0;
+    hiScore=Math.max(hiScore,score);
+    boom(ex.x,ex.y,PAL.gold,20,5);
+  }
+}
+
+// ── Drawing ───────────────────────────────────────────────────────────
+
+function drawBackground(){
+  // Solid color per region
+  for(const r of stageData.regions){
+    ctx.fillStyle=r.col;
+    ctx.fillRect(r.x-cam.x,0,r.w,480);
+  }
+  // Lattice dot pattern
+  ctx.fillStyle='#ffffff08';
+  const step=40;
+  const ox=(-cam.x%step+step)%step;
+  for(let x=ox-step;x<W+step;x+=step){
+    for(let y=0;y<480;y+=step){
+      ctx.beginPath();
+      ctx.arc(x,y,2,0,Math.PI*2);
+      ctx.fill();
+    }
+  }
+  // Region labels
+  ctx.font='bold 11px Meiryo';
+  ctx.textAlign='center';
+  for(const r of stageData.regions){
+    const sx=r.x-cam.x+r.w/2;
+    if(sx<-100||sx>W+100) continue;
+    ctx.fillStyle='#ffffff22';
+    ctx.fillText(r.label,sx,20);
+    // Vertical separator lines
+    ctx.strokeStyle='#ffffff15';
+    ctx.lineWidth=1;
+    ctx.setLineDash([4,4]);
+    ctx.beginPath();
+    ctx.moveTo(r.x-cam.x,0);
+    ctx.lineTo(r.x-cam.x,480);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawMagZones(){
+  if(!stageData.magZones) return;
+  for(const mz of stageData.magZones){
+    const sx=mz.x-cam.x;
+    if(sx+mz.w<0||sx>W) continue;
+    // 背景オーバーレイ
+    ctx.fillStyle=mz.fieldDir>0?'rgba(170,80,255,0.13)':'rgba(80,190,255,0.13)';
+    ctx.fillRect(sx,0,mz.w,480);
+    // 磁場記号グリッド (⊙ or ⊗)
+    ctx.font='bold 15px monospace';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    const sym=mz.fieldDir>0?'⊙':'⊗';
+    ctx.fillStyle=mz.fieldDir>0?'rgba(200,120,255,0.5)':'rgba(80,200,255,0.5)';
+    for(let gx=sx+22;gx<sx+mz.w-10;gx+=44){
+      for(let gy=55;gy<470;gy+=44) ctx.fillText(sym,gx,gy);
+    }
+    // 境界線
+    ctx.strokeStyle=mz.fieldDir>0?'rgba(180,80,255,0.55)':'rgba(80,200,255,0.55)';
+    ctx.lineWidth=1.5; ctx.setLineDash([5,5]);
+    ctx.strokeRect(sx,0,mz.w,480);
+    ctx.setLineDash([]);
+    // ラベル
+    ctx.font='bold 10px Meiryo';
+    ctx.fillStyle=mz.fieldDir>0?'#cc88ff':'#88ddff';
+    ctx.fillText(mz.label,sx+mz.w/2,28);
+  }
+}
+
+function drawPlatforms(){
+  for(const p of stageData.platforms){
+    const sx=p.x-cam.x;
+    if(sx+p.w<0||sx>W) continue;
+
+    // ── ゲートバリア（MOSFET ゲート絶縁層）
+    if(p.type==='gate'){
+      if(gateOpen){
+        // 開放：淡い緑の反転層表示
+        ctx.fillStyle='rgba(50,255,120,0.18)';
+        ctx.fillRect(sx,p.y,p.w,p.h);
+        ctx.strokeStyle='#44ff8866'; ctx.lineWidth=1.5;
+        ctx.setLineDash([3,4]); ctx.strokeRect(sx,p.y,p.w,p.h); ctx.setLineDash([]);
+      } else {
+        // 閉鎖：アニメーションするエネルギーバリア
+        const pulse=0.55+Math.sin(frame*0.18)*0.45;
+        ctx.fillStyle=`rgba(255,100,20,${0.28*pulse})`;
+        ctx.fillRect(sx,p.y,p.w,p.h);
+        // 横線スキャンアニメ
+        ctx.strokeStyle=`rgba(255,160,40,${0.6*pulse})`; ctx.lineWidth=1.5;
+        const off=(frame*4)%14;
+        for(let ly=p.y+off;ly<p.y+p.h;ly+=14){
+          ctx.beginPath(); ctx.moveTo(sx,ly); ctx.lineTo(sx+p.w,ly); ctx.stroke();
+        }
+        // 枠
+        ctx.strokeStyle=`rgba(255,120,30,${pulse})`; ctx.lineWidth=2;
+        ctx.setLineDash([4,3]); ctx.strokeRect(sx,p.y,p.w,p.h); ctx.setLineDash([]);
+        // Vgカウント表示
+        ctx.save(); ctx.translate(sx+p.w/2,p.y+p.h/2); ctx.rotate(-Math.PI/2);
+        ctx.font=`bold 9px Meiryo`; ctx.fillStyle=`rgba(255,220,80,${pulse})`;
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(`Vg ${gateVoltage}/${GATE_THRESHOLD}`,0,0);
+        ctx.restore();
+      }
+      continue; // 通常の描画はスキップ
+    }
+
+    // ── 多層配線プラットフォーム（M1/M2/M3）
+    if(p.type==='metal-trace'){
+      const layerTop=['#ffd700','#ffaa55','#e8e8ff'];
+      const layerBot=['#b8860b','#cd7f32','#a0a0d0'];
+      const li=Math.max(0,(p.layer||1)-1);
+      const gr=ctx.createLinearGradient(sx,p.y,sx,p.y+p.h);
+      gr.addColorStop(0,layerTop[li]); gr.addColorStop(1,layerBot[li]);
+      ctx.fillStyle=gr; ctx.fillRect(sx,p.y,p.w,p.h);
+      // 流れる光沢アニメ
+      ctx.save();
+      ctx.beginPath(); ctx.rect(sx,p.y,p.w,p.h); ctx.clip();
+      const sheen=((frame*3+p.x)%(p.w+60))-30;
+      const sg=ctx.createLinearGradient(sx+sheen,p.y,sx+sheen+28,p.y+p.h);
+      sg.addColorStop(0,'rgba(255,255,255,0)');
+      sg.addColorStop(0.5,'rgba(255,255,255,0.42)');
+      sg.addColorStop(1,'rgba(255,255,255,0)');
+      ctx.fillStyle=sg; ctx.fillRect(sx+sheen,p.y,28,p.h);
+      ctx.restore();
+      ctx.fillStyle='#221100'; ctx.font='bold 9px monospace';
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('M'+(p.layer||1),sx+p.w/2,p.y+p.h/2);
+      continue;
+    }
+
+    // ── フォトレジストバリア
+    if(p.type==='resist'){
+      if(resistOpen){
+        ctx.fillStyle='rgba(160,80,255,0.12)';
+        ctx.fillRect(sx,p.y,p.w,p.h);
+        ctx.strokeStyle='#9944cc44'; ctx.lineWidth=1.5;
+        ctx.setLineDash([3,5]); ctx.strokeRect(sx,p.y,p.w,p.h); ctx.setLineDash([]);
+      } else {
+        const pulse=0.5+Math.sin(frame*0.15)*0.5;
+        ctx.fillStyle=`rgba(220,140,20,${0.35+pulse*0.2})`;
+        ctx.fillRect(sx,p.y,p.w,p.h);
+        const off=(frame*3)%12;
+        ctx.strokeStyle=`rgba(180,80,255,${0.45+pulse*0.3})`; ctx.lineWidth=1.5;
+        for(let ly=p.y+off;ly<p.y+p.h;ly+=12){
+          ctx.beginPath(); ctx.moveTo(sx,ly); ctx.lineTo(sx+p.w,ly); ctx.stroke();
+        }
+        ctx.strokeStyle=`rgba(220,140,20,${0.7+pulse*0.3})`; ctx.lineWidth=2;
+        ctx.setLineDash([4,3]); ctx.strokeRect(sx,p.y,p.w,p.h); ctx.setLineDash([]);
+        ctx.save(); ctx.translate(sx+p.w/2,p.y+p.h/2); ctx.rotate(-Math.PI/2);
+        ctx.font='bold 9px Meiryo'; ctx.fillStyle=`rgba(255,180,50,${0.7+pulse*0.3})`;
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(`hν ${uvEnergy}/${UV_THRESHOLD}`,0,0);
+        ctx.restore();
+      }
+      continue;
+    }
+
+    // Shadow
+    ctx.fillStyle='#000000aa';
+    ctx.fillRect(sx,p.y+4,p.w,p.h);
+    // Main
+    const gr=ctx.createLinearGradient(sx,p.y,sx,p.y+p.h);
+    gr.addColorStop(0,'#3a5a7a');
+    gr.addColorStop(1,'#1a2a3a');
+    ctx.fillStyle=gr;
+    ctx.fillRect(sx,p.y,p.w,p.h);
+    // Top highlight
+    ctx.fillStyle='#5a8aaa44';
+    ctx.fillRect(sx,p.y,p.w,3);
+    // Lattice marks on top surface
+    ctx.fillStyle='#8ab4cc44';
+    for(let xi=sx+8;xi<sx+p.w-4;xi+=16){
+      ctx.beginPath(); ctx.arc(xi,p.y+9,3,0,Math.PI*2); ctx.fill();
+    }
+  }
+}
+
+function drawItems(){
+  const t=frame*0.05;
+  for(const it of stageData.items){
+    if(it.collected) continue;
+    const sx=it.x-cam.x;
+    if(sx<-30||sx>W+30) continue;
+    const sy=it.y+Math.sin(it.bob)*5;
+
+    if(it.type==='electron'){
+      // Blue orb
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,12);
+      gr.addColorStop(0,'#aaddff');
+      gr.addColorStop(0.5,PAL.electron);
+      gr.addColorStop(1,'rgba(0,100,200,0)');
+      ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(sx,sy,12,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#88ccff';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.arc(sx,sy,7,0,Math.PI*2);ctx.stroke();
+      ctx.fillStyle='#fff';ctx.font='bold 8px monospace';
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('e⁻',sx,sy);
+    }
+    if(it.type==='photon'){
+      // Rainbow photon
+      const hue=(frame*3+it.x*0.1)%360;
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,14);
+      gr.addColorStop(0,'#ffffff');
+      gr.addColorStop(0.5,`hsl(${hue},100%,70%)`);
+      gr.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=gr;ctx.beginPath();ctx.arc(sx,sy,14,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle=`hsl(${hue},100%,90%)`;
+      ctx.font='11px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('γ',sx,sy);
+    }
+    if(it.type==='gate-v'){
+      // ゲート電圧オーブ（黄金色）
+      const pulse=0.85+Math.sin(it.bob*2)*0.15;
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,14*pulse);
+      gr.addColorStop(0,'#fffff0'); gr.addColorStop(0.45,'#ffe066'); gr.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(sx,sy,14*pulse,0,Math.PI*2); ctx.fill();
+      // 外輪（ゲート未開時は点滅）
+      if(!gateOpen){
+        ctx.strokeStyle=`rgba(255,200,50,${0.5+Math.sin(frame*0.2)*0.5})`;
+        ctx.lineWidth=1.5;
+        ctx.beginPath(); ctx.arc(sx,sy,16*pulse,0,Math.PI*2); ctx.stroke();
+      }
+      ctx.fillStyle='#221100'; ctx.font='bold 9px monospace';
+      ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('Vg',sx,sy);
+    }
+    if(it.type==='battery'){
+      // Green battery
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,13);
+      gr.addColorStop(0,'#aaffcc');
+      gr.addColorStop(0.5,PAL.battery);
+      gr.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=gr;ctx.beginPath();ctx.arc(sx,sy,13,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle='#fff';ctx.font='bold 10px monospace';
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('V',sx,sy);
+    }
+    if(it.type==='uv-photon'){
+      // 紫UV光子オーブ
+      const pulse=0.85+Math.sin(it.bob*2)*0.15;
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,14*pulse);
+      gr.addColorStop(0,'#ffffff'); gr.addColorStop(0.4,'#cc88ff'); gr.addColorStop(1,'rgba(80,0,160,0)');
+      ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(sx,sy,14*pulse,0,Math.PI*2); ctx.fill();
+      if(!resistOpen){
+        ctx.strokeStyle=`rgba(180,80,255,${0.5+Math.sin(frame*0.2)*0.5})`;
+        ctx.lineWidth=1.5;
+        ctx.beginPath(); ctx.arc(sx,sy,17*pulse,0,Math.PI*2); ctx.stroke();
+      }
+      ctx.fillStyle='#220044'; ctx.font='bold 9px monospace';
+      ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('hν',sx,sy);
+    }
+    if(it.type==='ion-n'){
+      // シアンのイオンビームオーブ
+      const pulse=0.85+Math.sin(it.bob*3)*0.15;
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,13*pulse);
+      gr.addColorStop(0,'#ffffff'); gr.addColorStop(0.3,'#00ffcc');
+      gr.addColorStop(0.7,'#0066ff'); gr.addColorStop(1,'rgba(0,50,100,0)');
+      ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(sx,sy,13*pulse,0,Math.PI*2); ctx.fill();
+      // ビームストリーク
+      ctx.strokeStyle=`rgba(0,255,200,${0.3+Math.sin(it.bob*2)*0.2})`; ctx.lineWidth=1.5;
+      for(let j=0;j<3;j++){
+        const ang=(j*Math.PI*2/3)+frame*0.05;
+        ctx.beginPath();
+        ctx.moveTo(sx+Math.cos(ang)*7,sy+Math.sin(ang)*7);
+        ctx.lineTo(sx+Math.cos(ang)*16,sy+Math.sin(ang)*16);
+        ctx.stroke();
+      }
+      ctx.fillStyle='#002211'; ctx.font='bold 8px monospace';
+      ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('N⁺',sx,sy);
+    }
+  }
+}
+
+function drawHoles(){
+  for(const h of holes) h.draw();
+}
+
+function drawPlayer(){
+  const cx=player.x+player.w/2-cam.x;
+  const cy=player.y+player.h/2-cam.y;
+  const blink=player.invincible>0&&Math.floor(frame/5)%2===0;
+  if(blink) return;
+
+  // Trail
+  for(let i=0;i<player.trail.length;i++){
+    const t=player.trail[i];
+    const alpha=(1-i/TRAIL_LEN)*0.25;
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=PAL.electron;
+    ctx.beginPath();
+    ctx.arc(t.x-cam.x,t.y-cam.y,(player.w/2)*(1-i/TRAIL_LEN),0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  // Outer glow
+  const pulse=0.8+Math.sin(frame*0.12)*0.2;
+  const gr=ctx.createRadialGradient(cx,cy,0,cx,cy,player.w*1.8*pulse);
+  gr.addColorStop(0,'rgba(100,180,255,0.5)');
+  gr.addColorStop(1,'rgba(0,50,150,0)');
+  ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(cx,cy,player.w*1.8*pulse,0,Math.PI*2); ctx.fill();
+
+  // Core
+  const cg=ctx.createRadialGradient(cx-3,cy-3,1,cx,cy,player.w/2);
+  cg.addColorStop(0,'#ddf0ff');
+  cg.addColorStop(0.5,PAL.electron);
+  cg.addColorStop(1,'#0033aa');
+  ctx.fillStyle=cg; ctx.beginPath(); ctx.arc(cx,cy,player.w/2,0,Math.PI*2); ctx.fill();
+
+  // Label
+  ctx.fillStyle='#ffffff';
+  ctx.font='bold 9px monospace';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('e⁻',cx,cy);
+
+  // Magnetic zone indicator (rotating arc)
+  const mzP=getMagZone(player.x+player.w/2,player.y+player.h/2);
+  if(mzP){
+    const spin=frame*0.08*mzP.fieldDir;
+    ctx.strokeStyle=mzP.fieldDir>0?'#cc88ffaa':'#88ccffaa';
+    ctx.lineWidth=2; ctx.setLineDash([4,6]);
+    ctx.beginPath();
+    ctx.arc(cx,cy,player.w/2+9,spin,spin+Math.PI*1.4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx,cy,player.w/2+14,spin+Math.PI,spin+Math.PI*2.4);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Bias active indicator
+  if(keys['KeyX']&&biasEnergy>0){
+    ctx.strokeStyle='#44ff88';
+    ctx.lineWidth=2;
+    ctx.setLineDash([3,3]);
+    ctx.beginPath();
+    ctx.arc(cx,cy,player.w/2+5+(Math.sin(frame*0.3)*3),0,Math.PI*2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawExit(){
+  const ex=stageData.exit;
+  const sx=ex.x-cam.x, sy=ex.y;
+  const pulse=0.7+Math.sin(frame*0.08)*0.3;
+
+  const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,ex.r*2.5*pulse);
+  gr.addColorStop(0,'rgba(255,215,0,0.8)');
+  gr.addColorStop(0.5,'rgba(255,180,0,0.3)');
+  gr.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(sx,sy,ex.r*2.5*pulse,0,Math.PI*2); ctx.fill();
+
+  // Star
+  ctx.save(); ctx.translate(sx,sy); ctx.rotate(frame*0.03);
+  ctx.fillStyle=PAL.gold;
+  for(let i=0;i<5;i++){
+    ctx.beginPath();
+    ctx.arc(0,0,ex.r*pulse,i*Math.PI*2/5-Math.PI/2,(i+0.5)*Math.PI*2/5-Math.PI/2);
+    ctx.lineTo(0,0);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle='#fff8'; ctx.font='bold 10px Meiryo';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('GOAL',sx,sy+ex.r+12);
+}
+
+function drawHUD(){
+  // Top bar
+  ctx.fillStyle='#000000cc';
+  ctx.fillRect(0,0,W,36);
+
+  // Score
+  ctx.font='bold 14px Meiryo'; ctx.textAlign='left'; ctx.textBaseline='middle';
+  ctx.fillStyle=PAL.hud; ctx.fillText(`SCORE: ${score}`,10,18);
+
+  // Hi-score
+  ctx.fillStyle='#aaaaaa'; ctx.fillText(`HI: ${hiScore}`,150,18);
+
+  // Stage
+  ctx.textAlign='center';
+  ctx.fillStyle=PAL.text; ctx.fillText(`STAGE ${stageNum} / 3`,W/2,18);
+
+  // Lives
+  ctx.textAlign='right';
+  ctx.fillStyle='#ffffff'; ctx.fillText('LIVES:',W-120,18);
+  for(let i=0;i<lives;i++){
+    const lx=W-90+i*26;
+    const gr=ctx.createRadialGradient(lx,18,0,lx,18,9);
+    gr.addColorStop(0,'#aadeff'); gr.addColorStop(1,PAL.electron);
+    ctx.fillStyle=gr; ctx.beginPath(); ctx.arc(lx,18,9,0,Math.PI*2); ctx.fill();
+  }
+
+  // 空乏層危険度バー（空乏層内・バイアスなし時のみ表示）
+  if(depletionTimer>0){
+    const dpct=depletionTimer/DEPLETION_DAMAGE_INTERVAL;
+    const dX=W/2-80, dY=H-48, dW=160, dH=8;
+    ctx.fillStyle='#000000bb'; ctx.fillRect(dX-2,dY-2,dW+4,dH+4);
+    ctx.fillStyle='#220000'; ctx.fillRect(dX,dY,dW,dH);
+    const dg=ctx.createLinearGradient(dX,dY,dX+dW*dpct,dY);
+    dg.addColorStop(0,'#cc2200'); dg.addColorStop(1,'#ff7700');
+    ctx.fillStyle=dg; ctx.fillRect(dX,dY,dW*dpct,dH);
+    ctx.strokeStyle='#ff440033'; ctx.lineWidth=1; ctx.strokeRect(dX,dY,dW,dH);
+    const rem=Math.ceil((DEPLETION_DAMAGE_INTERVAL-depletionTimer)/60*10)/10;
+    ctx.font='9px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#ff8844';
+    ctx.fillText(`内蔵電場ダメージまで ${rem}秒  [X]でバイアス！`,W/2,dY-4);
+  }
+
+  // Bias energy bar
+  const barX=W/2-80, barY=H-28, barW=160, barH=12;
+  ctx.fillStyle='#000000bb'; ctx.fillRect(barX-2,barY-2,barW+4,barH+4);
+  ctx.fillStyle='#222'; ctx.fillRect(barX,barY,barW,barH);
+  const pct=biasEnergy/MAX_BIAS;
+  if(pct>0){
+    const bg=ctx.createLinearGradient(barX,barY,barX+barW*pct,barY);
+    bg.addColorStop(0,'#00cc66'); bg.addColorStop(1,'#44ffaa');
+    ctx.fillStyle=bg; ctx.fillRect(barX,barY,barW*pct,barH);
+  }
+  ctx.strokeStyle='#44ff8844'; ctx.lineWidth=1; ctx.strokeRect(barX,barY,barW,barH);
+  ctx.font='10px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#aaffcc';
+  ctx.fillText(`バイアスエネルギー [X]  ${Math.floor(pct*100)}%`,W/2,barY+barH+12);
+
+  // UV光子バー (Stage 2 フォトリソグラフィ)
+  if(stageNum===2){
+    const uvX=10,uvY=H-58,uvW=160,uvH=10;
+    if(!resistOpen){
+      ctx.fillStyle='#000000bb'; ctx.fillRect(uvX-2,uvY-2,uvW+4,uvH+14);
+      ctx.fillStyle='#222'; ctx.fillRect(uvX,uvY,uvW,uvH);
+      const uvPct=uvEnergy/UV_THRESHOLD;
+      if(uvPct>0){
+        const uvG=ctx.createLinearGradient(uvX,uvY,uvX+uvW*uvPct,uvY);
+        uvG.addColorStop(0,'#7700ee'); uvG.addColorStop(1,'#cc88ff');
+        ctx.fillStyle=uvG; ctx.fillRect(uvX,uvY,uvW*uvPct,uvH);
+      }
+      ctx.strokeStyle='#9944ff55'; ctx.lineWidth=1; ctx.strokeRect(uvX,uvY,uvW,uvH);
+      ctx.font='9px Meiryo'; ctx.textAlign='left'; ctx.fillStyle='#cc88ff';
+      ctx.fillText(`hν(UV) ${uvEnergy}/${UV_THRESHOLD}  レジスト未溶解`,uvX,uvY+uvH+10);
+    } else {
+      ctx.font='bold 10px Meiryo'; ctx.textAlign='left'; ctx.fillStyle='#cc88ff';
+      ctx.fillText('フォトレジスト溶解済み！',10,uvY+uvH/2);
+    }
+  }
+
+  // イオン注入タイマー (Stage 3)
+  if(ionTimer>0){
+    const itX=10,itY=H-58,itW=160,itH=10;
+    ctx.fillStyle='#000000bb'; ctx.fillRect(itX-2,itY-2,itW+4,itH+14);
+    ctx.fillStyle='#222'; ctx.fillRect(itX,itY,itW,itH);
+    const itPct=ionTimer/ION_DURATION;
+    const itG=ctx.createLinearGradient(itX,itY,itX+itW,itY);
+    itG.addColorStop(0,'#00aaff'); itG.addColorStop(1,'#00ffcc');
+    ctx.fillStyle=itG; ctx.fillRect(itX,itY,itW*itPct,itH);
+    ctx.strokeStyle='#00ccff55'; ctx.lineWidth=1; ctx.strokeRect(itX,itY,itW,itH);
+    ctx.font='9px Meiryo'; ctx.textAlign='left'; ctx.fillStyle='#00ffcc';
+    ctx.fillText(`イオン注入: ${Math.ceil(ionTimer/60)}s  P→N型変換中`,itX,itY+itH+10);
+  }
+
+  // Gate voltage HUD（Stage 1 のみ）
+  if(stageData.hasGate){
+    const gx=10, gy=H-55, gsz=28;
+    ctx.fillStyle='#000000bb'; ctx.fillRect(gx-2,gy-2,GATE_THRESHOLD*gsz+4+60,gsz+4);
+    for(let i=0;i<GATE_THRESHOLD;i++){
+      const filled=i<gateVoltage;
+      const bx=gx+i*gsz;
+      ctx.fillStyle=filled?'#ffe066':'#2a2010';
+      ctx.fillRect(bx,gy,gsz-3,gsz);
+      ctx.fillStyle=filled?'#221100':'#554400';
+      ctx.font='bold 9px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('Vg',bx+(gsz-3)/2,gy+gsz/2);
+    }
+    ctx.font='bold 11px Meiryo'; ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillStyle=gateOpen?'#44ff88':'#ffcc44';
+    ctx.fillText(gateOpen?'GATE OPEN!':` ${gateVoltage}/${GATE_THRESHOLD}`,gx+GATE_THRESHOLD*gsz+6,gy+gsz/2);
+  }
+
+  // Magnetic zone indicator in HUD
+  const mzH=getMagZone(player.x+player.w/2,player.y+player.h/2);
+  if(mzH){
+    ctx.font='bold 11px Meiryo'; ctx.textAlign='right';
+    ctx.fillStyle=mzH.fieldDir>0?'#cc88ff':'#88ddff';
+    ctx.fillText(`⚡ ホール効果: ${mzH.fieldDir>0?'B⊙ 軌道が曲がっている！':'B⊗ 軌道が曲がっている！'}`,W-10,H-18);
+  }
+
+  // Current region indicator
+  const reg=getCurrentRegion();
+  if(reg){
+    ctx.font='11px Meiryo'; ctx.textAlign='left';
+    ctx.fillStyle='#88aacc';
+    ctx.fillText(`現在: ${reg.label}`, 10, H-18);
+    if(reg.desc){
+      ctx.fillStyle='#556677';
+      ctx.fillText(reg.desc, 10, H-5);
+    }
+  }
+}
+
+// ── Screen renderers ──────────────────────────────────────────────────
+
+function drawTitle(){
+  // ── 1. Background gradient
+  const bg=ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#03060f'); bg.addColorStop(0.5,'#05091a'); bg.addColorStop(1,'#020408');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+  // ── 2. PCB circuit traces
+  const traceYs=[62,140,224,310,360,450,510];
+  const traceXs=[52,168,328,472,616,758,858];
+  ctx.lineWidth=1;
+  ctx.strokeStyle='rgba(0,65,105,0.38)';
+  for(const ty of traceYs){ctx.beginPath();ctx.moveTo(0,ty);ctx.lineTo(W,ty);ctx.stroke();}
+  for(const tx of traceXs){ctx.beginPath();ctx.moveTo(tx,0);ctx.lineTo(tx,H);ctx.stroke();}
+  // Via nodes (pulsing)
+  for(const ty of traceYs) for(const tx of traceXs){
+    const vp=0.22+Math.sin(frame*0.04+tx*0.008+ty*0.012)*0.12;
+    ctx.fillStyle=`rgba(0,140,200,${vp})`;
+    ctx.beginPath(); ctx.arc(tx,ty,2.5,0,Math.PI*2); ctx.fill();
+  }
+
+  // ── 3. Electron streams along horizontal traces
+  for(let i=0;i<8;i++){
+    const spd=0.9+i*0.28;
+    const ex=((frame*spd+i*115)%(W+60))-30;
+    const ty=traceYs[i%traceYs.length];
+    for(let j=5;j>=0;j--){
+      ctx.fillStyle=`rgba(30,170,255,${(1-j/6)*0.45})`;
+      ctx.beginPath(); ctx.arc(ex-j*spd*3.2,ty,3.2*(1-j/6),0,Math.PI*2); ctx.fill();
+    }
+    const eg=ctx.createRadialGradient(ex,ty,0,ex,ty,9);
+    eg.addColorStop(0,'rgba(130,225,255,0.95)'); eg.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=eg; ctx.beginPath(); ctx.arc(ex,ty,9,0,Math.PI*2); ctx.fill();
+  }
+  // A few vertical streams
+  for(let i=0;i<4;i++){
+    const spd=0.7+i*0.45;
+    const ey=((frame*spd+i*140)%(H+60))-30;
+    const tx=traceXs[(i*2+1)%traceXs.length];
+    const eg=ctx.createRadialGradient(tx,ey,0,tx,ey,6);
+    eg.addColorStop(0,'rgba(70,200,255,0.75)'); eg.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=eg; ctx.beginPath(); ctx.arc(tx,ey,6,0,Math.PI*2); ctx.fill();
+  }
+
+  // ── 4. Horizontal scan line sweep
+  const scanY=(frame*1.6)%H;
+  const scg=ctx.createLinearGradient(0,scanY-16,0,scanY+16);
+  scg.addColorStop(0,'rgba(0,180,255,0)');
+  scg.addColorStop(0.5,'rgba(0,180,255,0.055)');
+  scg.addColorStop(1,'rgba(0,180,255,0)');
+  ctx.fillStyle=scg; ctx.fillRect(0,scanY-16,W,32);
+
+  // ── 5. Corner bracket decorations
+  const bsz=28;
+  ctx.strokeStyle='rgba(0,174,239,0.72)'; ctx.lineWidth=2;
+  [[18,18,1,1],[W-18,18,-1,1],[18,H-18,1,-1],[W-18,H-18,-1,-1]].forEach(([bx,by,dx,dy])=>{
+    ctx.beginPath(); ctx.moveTo(bx+dx*bsz,by); ctx.lineTo(bx,by); ctx.lineTo(bx,by+dy*bsz); ctx.stroke();
+  });
+  const cp=0.38+Math.sin(frame*0.09)*0.38;
+  ctx.fillStyle=`rgba(0,225,255,${cp})`;
+  [[18,18],[W-18,18],[18,H-18],[W-18,H-18]].forEach(([bx,by])=>{
+    ctx.beginPath(); ctx.arc(bx,by,3.5,0,Math.PI*2); ctx.fill();
+  });
+
+  // ── 6. Title panel (glassmorphism)
+  ctx.save();
+  roundRect(ctx,68,58,W-136,168,20);
+  ctx.fillStyle='rgba(2,5,20,0.86)'; ctx.fill();
+  const tbdr=ctx.createLinearGradient(68,58,W-68,226);
+  tbdr.addColorStop(0,'rgba(0,174,239,0.88)'); tbdr.addColorStop(0.35,'rgba(110,55,255,0.55)');
+  tbdr.addColorStop(0.65,'rgba(0,174,239,0.38)'); tbdr.addColorStop(1,'rgba(60,200,255,0.85)');
+  ctx.strokeStyle=tbdr; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.restore();
+  // Inner highlight line
+  const thl=ctx.createLinearGradient(88,74,W-88,74);
+  thl.addColorStop(0,'rgba(255,255,255,0)'); thl.addColorStop(0.4,'rgba(255,255,255,0.13)'); thl.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.strokeStyle=thl; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(88,74); ctx.lineTo(W-88,74); ctx.stroke();
+
+  // ── 7. Title text: gradient + shadow glow
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.shadowColor='#0055ee'; ctx.shadowBlur=38;
+  ctx.font='bold 40px Meiryo'; ctx.fillStyle='rgba(0,80,255,0.22)';
+  ctx.fillText('マラコシア半導体アドベンチャー',W/2,130);
+  ctx.shadowBlur=0;
+  const tgr=ctx.createLinearGradient(0,108,0,158);
+  tgr.addColorStop(0,'#ffffff'); tgr.addColorStop(0.4,'#ceeeff'); tgr.addColorStop(1,'#44aaff');
+  ctx.font='bold 40px Meiryo'; ctx.fillStyle=tgr; ctx.fillText('マラコシア半導体アドベンチャー',W/2,130);
+  ctx.restore();
+
+  // English subtitle + decorative diamonds
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font='13px monospace'; ctx.fillStyle='rgba(0,185,238,0.88)';
+  ctx.fillText('SEMICONDUCTOR  ADVENTURE',W/2,178);
+  const dp=0.45+Math.sin(frame*0.11)*0.45;
+  ctx.fillStyle=`rgba(0,220,255,${dp})`;
+  ctx.font='11px monospace';
+  ctx.fillText('◆',W/2-172,178); ctx.fillText('◆',W/2+172,178);
+  ctx.restore();
+
+  // Separator
+  const sl=ctx.createLinearGradient(110,206,W-110,206);
+  sl.addColorStop(0,'rgba(0,174,239,0)'); sl.addColorStop(0.2,'rgba(0,174,239,0.65)');
+  sl.addColorStop(0.8,'rgba(0,174,239,0.65)'); sl.addColorStop(1,'rgba(0,174,239,0)');
+  ctx.strokeStyle=sl; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(110,206); ctx.lineTo(W-110,206); ctx.stroke();
+
+  ctx.font='12px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='rgba(115,162,208,0.85)';
+  ctx.fillText('自由電子になって半導体デバイスの内部を旅しよう！',W/2,222);
+
+  // ── 8. Press start (breathing pulse)
+  const pp=0.45+Math.sin(frame*0.08)*0.55;
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.shadowColor='#00aaff'; ctx.shadowBlur=Math.floor(18*pp);
+  ctx.font='bold 15px Meiryo';
+  ctx.fillStyle=`rgba(148,218,255,${0.68+pp*0.32})`;
+  ctx.fillText(isTouchDevice?'▶   タップしてスタート   ◀':'▶   ENTER  /  SPACE  でスタート   ◀',W/2,252);
+  ctx.restore();
+
+  // ── 9. Stage preview cards
+  const cards=[
+    {name:'nMOSFET',      label:'STAGE 1', col:'#0b1e55', hi:'#3366dd', tag:'ゲート制御'},
+    {name:'PN接合ダイオード', label:'STAGE 2', col:'#3a1400', hi:'#cc5500', tag:'フォトリソ'},
+    {name:'NPN バイポーラ',  label:'STAGE 3', col:'#260050', hi:'#8833cc', tag:'イオン注入'},
+  ];
+  const cw=234,ch=66,cgap=16;
+  const csx=(W-(cw*3+cgap*2))/2;
+  cards.forEach((cd,i)=>{
+    ctx.save();
+    const cx2=csx+i*(cw+cgap), cy2=274;
+    roundRect(ctx,cx2,cy2,cw,ch,10);
+    ctx.fillStyle=cd.col+'ee'; ctx.fill();
+    ctx.strokeStyle=cd.hi+'55'; ctx.lineWidth=1.5; ctx.stroke();
+    // Animated top accent line
+    const ap=0.48+Math.sin(frame*0.09+i*1.3)*0.48;
+    const hiHex=Math.floor(ap*255).toString(16).padStart(2,'0');
+    ctx.strokeStyle=cd.hi+hiHex; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(cx2+12,cy2+1.5); ctx.lineTo(cx2+cw-12,cy2+1.5); ctx.stroke();
+    // Stage label
+    ctx.font='bold 9px monospace'; ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.fillStyle=cd.hi+'cc'; ctx.fillText(cd.label,cx2+14,cy2+12);
+    // Stage name
+    ctx.font='bold 14px Meiryo'; ctx.textBaseline='middle';
+    ctx.fillStyle='#ddeeff'; ctx.fillText(cd.name,cx2+14,cy2+44);
+    // Tag badge
+    roundRect(ctx,cx2+cw-64,cy2+34,56,18,5);
+    ctx.fillStyle=cd.hi+'28'; ctx.fill();
+    ctx.strokeStyle=cd.hi+'55'; ctx.lineWidth=1; ctx.stroke();
+    ctx.font='8px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle=cd.hi+'ee'; ctx.fillText(cd.tag,cx2+cw-36,cy2+43);
+    ctx.restore();
+  });
+
+  // ── 10. Controls bar
+  const ctY=358;
+  ctx.fillStyle='rgba(0,10,28,0.80)';
+  roundRect(ctx,52,ctY,W-104,92,12); ctx.fill();
+  ctx.strokeStyle='rgba(0,75,115,0.42)'; ctx.lineWidth=1;
+  roundRect(ctx,52,ctY,W-104,92,12); ctx.stroke();
+  ctx.font='bold 10px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='rgba(75,135,195,0.7)';
+  ctx.fillText('─── 操 作 方 法 ───',W/2,ctY+14);
+
+  const ctrls=[
+    {k:'← / →',v:'移動'},{k:'↑ / Z',v:'ジャンプ'},
+    {k:'X 長押し',v:'バイアス発動'},{k:'P / ESC',v:'ポーズ'},
+  ];
+  const cslotW=(W-130)/ctrls.length;
+  ctrls.forEach((c,i)=>{
+    const kx=65+i*cslotW+cslotW/2;
+    roundRect(ctx,kx-34,ctY+26,68,24,6);
+    ctx.fillStyle='rgba(0,45,85,0.92)'; ctx.fill();
+    ctx.strokeStyle='rgba(0,135,195,0.48)'; ctx.lineWidth=1; ctx.stroke();
+    ctx.font='bold 11px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle='#7aceff'; ctx.fillText(c.k,kx,ctY+38);
+    ctx.font='11px Meiryo'; ctx.fillStyle='#556e88';
+    ctx.fillText(c.v,kx,ctY+62);
+  });
+
+  // ── 11. Semiconductor cross-section bar (bottom)
+  const bsY=H-42;
+  const bsegs=[
+    {label:'金属電極',col:'#12182a',w:0.09},
+    {label:'N型(e⁻)',col:'#061428',w:0.19},
+    {label:'空乏層',col:'#070710',w:0.09},
+    {label:'P型(h⁺)',col:'#180500',w:0.18},
+    {label:'ゲート酸化膜',col:'#0c1420',w:0.11},
+    {label:'N⁺ チャネル',col:'#051525',w:0.14},
+    {label:'M1 配線',col:'#221500',w:0.10},
+    {label:'SiO₂',col:'#090e16',w:0.10},
+  ];
+  let bsx=38; const bsw=W-76;
+  for(const sg of bsegs){
+    const sw=bsw*sg.w;
+    ctx.fillStyle=sg.col; ctx.fillRect(bsx,bsY,sw,30);
+    ctx.fillStyle='rgba(255,255,255,0.04)'; ctx.fillRect(bsx,bsY,sw,7);
+    ctx.strokeStyle='rgba(70,110,155,0.18)'; ctx.lineWidth=1; ctx.strokeRect(bsx,bsY,sw,30);
+    ctx.font='8px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle='rgba(110,155,200,0.62)'; ctx.fillText(sg.label,bsx+sw/2,bsY+17);
+    bsx+=sw;
+  }
+  ctx.font='9px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='rgba(45,75,108,0.65)';
+  ctx.fillText('─── IC ウエハー断面イメージ ───',W/2,H-6);
+}
+
+function drawIntro(){
+  ctx.fillStyle='rgba(0,0,0,0.92)'; ctx.fillRect(0,0,W,H);
+
+  const d=stageData.intro;
+  // Header
+  ctx.fillStyle=d.color+'99';
+  roundRect(ctx,100,60,W-200,70,12); ctx.fill();
+  ctx.font='bold 28px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffffff'; ctx.fillText(d.title,W/2,95);
+
+  // Lines
+  ctx.font='15px Meiryo'; ctx.textAlign='center';
+  d.lines.forEach((l,i)=>{
+    ctx.fillStyle=i===0?'#ddeeff':'#aabbcc';
+    ctx.fillText(l,W/2,175+i*34);
+  });
+
+  // Semiconductor diagram
+  drawSemiDiagram(W/2-200,H-160,400,60);
+
+  // Blink
+  const blink=Math.floor(screenTimer/25)%2;
+  if(blink){
+    ctx.font='bold 15px Meiryo'; ctx.fillStyle='#88ccff'; ctx.textAlign='center';
+    ctx.fillText('ENTER / SPACE で開始',W/2,H-30);
+  }
+}
+
+function drawSemiDiagram(x,y,w,h){
+  const regions=[
+    {label:'N型',col:'#1a3a6a',w:0.32},
+    {label:'空乏層',col:'#222',w:0.12},
+    {label:'P型',col:'#5a1a0a',w:0.32},
+    {label:'N型',col:'#1a3a6a',w:0.24},
+  ];
+  let cx=x;
+  for(const r of regions){
+    const rw=w*r.w;
+    ctx.fillStyle=r.col; ctx.fillRect(cx,y,rw,h);
+    ctx.strokeStyle='#334'; ctx.lineWidth=1; ctx.strokeRect(cx,y,rw,h);
+    ctx.font='10px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#aaa';
+    ctx.fillText(r.label,cx+rw/2,y+h/2+4);
+    cx+=rw;
+  }
+}
+
+function drawPlaying(){
+  // Background + lattice
+  ctx.fillStyle=PAL.bg; ctx.fillRect(0,0,W,H+60);
+  drawBackground();
+  drawMagZones();
+  drawPlatforms();
+  drawExit();
+  drawItems();
+  drawHoles();
+  drawParts();
+  drawPlayer();
+  drawHUD();
+  drawRegionCard();
+  drawFloatTexts();
+
+  // p-channel ヒントオーバーレイ
+  const pcreg=getCurrentRegion();
+  if(pcreg&&pcreg.type==='p-channel'&&!gateOpen){
+    ctx.fillStyle='rgba(180,20,60,0.07)'; ctx.fillRect(pcreg.x-cam.x,0,pcreg.w,480);
+    ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#ff7755bb';
+    ctx.fillText(`チャネル閉！ソース領域の Vg を全部集めよう (${gateVoltage}/${GATE_THRESHOLD})`,W/2,58);
+  }
+  if(gateOpen&&stageNum===1&&screenTimer<300){
+    ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#44ff88bb';
+    ctx.fillText('反転層形成！チャネルが開いた → ドレインへ進め！',W/2,58);
+  }
+
+  // フォトリソグラフィ ヒント (Stage 2)
+  if(stageNum===2&&!resistOpen){
+    const nr=getCurrentRegion();
+    if(nr&&nr.type==='n-type'){
+      ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#cc88ffbb';
+      ctx.fillText(`紫のhν(UV光子)を集めてレジストを溶かせ！ (${uvEnergy}/${UV_THRESHOLD})`,W/2,58);
+    }
+  }
+  // イオン注入エフェクト表示
+  if(ionTimer>0){
+    ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#00ffccbb';
+    ctx.fillText(`イオン注入でP→N型変換中！ ホール停止 残${Math.ceil(ionTimer/60)}秒`,W/2,58);
+  }
+
+  // 空乏層オーバーレイ
+  const reg=getCurrentRegion();
+  if(reg&&reg.type==='depletion'){
+    const biasOn=keys['KeyX']&&biasEnergy>0;
+    if(biasOn){
+      // バイアス発動中：緑の順電場エフェクト
+      ctx.fillStyle='rgba(68,255,136,0.07)';
+      ctx.fillRect(reg.x-cam.x,0,reg.w,480);
+      ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillStyle='#44ff88cc';
+      ctx.fillText('バイアス発動中！内蔵電場を突破！',W/2,60);
+    } else if(biasEnergy===0){
+      // エネルギー切れ警告
+      const ef=0.5+Math.sin(frame*0.25)*0.5;
+      ctx.fillStyle=`rgba(255,80,0,${0.12+ef*0.08})`;
+      ctx.fillRect(0,0,W,H);
+      ctx.font='bold 14px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillStyle=`rgba(255,160,50,${0.8+ef*0.2})`;
+      ctx.fillText('バイアス切れ！戻ってバッテリーを集めよ！',W/2,60);
+    } else {
+      // バイアスあり・未発動：初回ヒント
+      if(depletionTimer<30){
+        ctx.font='bold 13px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillStyle='#ffcc44cc';
+        ctx.fillText('Xキーでバイアス発動！長居すると内蔵電場で消耗！',W/2,60);
+      }
+    }
+
+    // 危険度タイマー警告（タイマーが40%以上で発動）
+    if(depletionTimer>0&&!biasOn){
+      const pct=depletionTimer/DEPLETION_DAMAGE_INTERVAL;
+      // 画面端の赤フラッシュ
+      const flash=0.5+Math.sin(frame*0.28*(1+pct*3))*0.5;
+      const edgeGr=ctx.createRadialGradient(W/2,H/2,H*0.3,W/2,H/2,H*0.85);
+      edgeGr.addColorStop(0,'rgba(255,60,0,0)');
+      edgeGr.addColorStop(1,`rgba(255,30,0,${pct*0.45*flash})`);
+      ctx.fillStyle=edgeGr; ctx.fillRect(0,0,W,H);
+      if(pct>0.38){
+        // カウントダウンテキスト
+        const rem=Math.ceil((DEPLETION_DAMAGE_INTERVAL-depletionTimer)/60*10)/10;
+        ctx.font=`bold ${13+Math.floor(pct*4)}px Meiryo`;
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillStyle=`rgba(255,${Math.floor(180*(1-pct))},30,${0.75+flash*0.25})`;
+        ctx.fillText(`⚡ 内蔵電場で電子が消滅！ Xキーでバイアス発動！  残${rem}秒`,W/2,75);
+      }
+    }
+  }
+}
+
+function drawPaused(){
+  drawPlaying();
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+  ctx.font='bold 40px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffffff'; ctx.fillText('PAUSE',W/2,H/2-30);
+  ctx.font='18px Meiryo'; ctx.fillStyle='#aabbcc';
+  ctx.fillText('P キーで再開',W/2,H/2+20);
+}
+
+function drawStageClear(){
+  ctx.fillStyle='rgba(0,10,20,0.92)'; ctx.fillRect(0,0,W,H);
+
+  const pulse=0.7+Math.sin(screenTimer*0.08)*0.3;
+  ctx.font=`bold ${Math.floor(48*pulse)}px Meiryo`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle=PAL.gold; ctx.fillText('STAGE CLEAR!',W/2,120);
+
+  ctx.font='16px Meiryo'; ctx.fillStyle='#aaccff';
+  ctx.fillText(`スコア: ${score}`,W/2,180);
+
+  // Educational fact
+  ctx.fillStyle='rgba(0,30,60,0.8)';
+  roundRect(ctx,100,220,W-200,180,14); ctx.fill();
+  ctx.strokeStyle='#00aeef55'; ctx.lineWidth=2;
+  roundRect(ctx,100,220,W-200,180,14); ctx.stroke();
+
+  ctx.font='bold 14px Meiryo'; ctx.fillStyle=PAL.hud;
+  ctx.fillText('＜ 半導体豆知識 ＞',W/2,248);
+
+  ctx.font='14px Meiryo'; ctx.fillStyle='#ccddef';
+  const lines=stageData.clear.split('\n');
+  lines.forEach((l,i)=>ctx.fillText(l,W/2,278+i*28));
+
+  if(screenTimer>60&&Math.floor(screenTimer/30)%2){
+    ctx.font='bold 16px Meiryo'; ctx.fillStyle='#88ddff';
+    const msg=stageNum<3?'ENTER / SPACE で次のステージへ':'ENTER / SPACE でエンディングへ';
+    ctx.fillText(msg,W/2,H-50);
+  }
+}
+
+function drawGameOver(){
+  ctx.fillStyle='rgba(0,0,0,0.92)'; ctx.fillRect(0,0,W,H);
+  ctx.font='bold 56px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#dd2222';
+  ctx.fillText('GAME OVER',W/2,150);
+  ctx.font='20px Meiryo'; ctx.fillStyle='#aaaaaa';
+  ctx.fillText(`最終スコア: ${score}`,W/2,230);
+  ctx.fillText(`HI SCORE: ${hiScore}`,W/2,265);
+
+  if(Math.floor(screenTimer/30)%2){
+    ctx.font='18px Meiryo'; ctx.fillStyle='#aaddff';
+    ctx.fillText('ENTER / SPACE でもう一度',W/2,340);
+  }
+  ctx.font='13px Meiryo'; ctx.fillStyle='#446';
+  ctx.fillText(`※ 電子は再結合してもまた生まれる！あきらめずに！`,W/2,H-50);
+}
+
+function drawEnding(){
+  ctx.fillStyle='rgba(0,5,15,0.97)'; ctx.fillRect(0,0,W,H);
+
+  // Stars
+  for(let i=0;i<80;i++){
+    const sx=(i*137+frame*0.05)%W;
+    const sy=(i*93)%H;
+    const a=0.3+Math.sin(frame*0.07+i)*0.3;
+    ctx.globalAlpha=a;
+    ctx.fillStyle='#ffffff';
+    ctx.beginPath(); ctx.arc(sx,sy,1,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  ctx.font='bold 38px Meiryo'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle=PAL.gold; ctx.fillText('🎉 ゲームクリア！ 🎉',W/2,70);
+
+  ctx.font='18px Meiryo'; ctx.fillStyle='#aaddff';
+  ctx.fillText(`総スコア: ${score}　HI SCORE: ${hiScore}`,W/2,120);
+
+  ctx.fillStyle='rgba(0,20,50,0.7)';
+  roundRect(ctx,60,155,W-120,290,14); ctx.fill();
+  ctx.strokeStyle='#00aeef55'; ctx.lineWidth=1.5;
+  roundRect(ctx,60,155,W-120,290,14); ctx.stroke();
+
+  ctx.font='bold 16px Meiryo'; ctx.fillStyle=PAL.hud;
+  ctx.fillText('── 半導体まとめ ──',W/2,183);
+
+  const summary=[
+    ['N型半導体','燐(P)などをドープ。電子が多数キャリア。電気が流れやすい。'],
+    ['P-N接合','接合部に空乏層が生まれ、順バイアスで電流が流れるダイオードに。'],
+    ['フォトリソ','UV光でレジストを感光しパターンを焼き付けるウエハー製造の核心。'],
+    ['イオン注入','不純物イオンをウエハーに打込みN/P型をドーピングする技術。'],
+    ['多層配線','M1/M2/M3金属層で素子間を接続。現代ICは10層以上の配線を持つ。'],
+  ];
+  ctx.font='13px Meiryo';
+  summary.forEach(([k,v],i)=>{
+    const ry=208+i*46;
+    ctx.textAlign='left'; ctx.fillStyle='#ffdd88'; ctx.fillText(`◆ ${k}`,80,ry);
+    ctx.fillStyle='#aabbc c';
+    // word wrap rough
+    ctx.fillStyle='#99aabb'; ctx.fillText(v,80,ry+20);
+  });
+
+  if(Math.floor(screenTimer/35)%2){
+    ctx.font='bold 15px Meiryo'; ctx.textAlign='center'; ctx.fillStyle='#88ccff';
+    ctx.fillText('ENTER / SPACE でタイトルへ',W/2,H-30);
+  }
+}
+
+// ── Rounded rect helper ───────────────────────────────────────────────
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r);
+  ctx.closePath();
+}
+
+// ── Main Loop ─────────────────────────────────────────────────────────
+function loop(){
+  frame++;
+  screenTimer++;
+
+  switch(screen){
+
+    case 'TITLE':
+      drawTitle();
+      if(just['Enter']||just['Space']){ startGame(); }
+      break;
+
+    case 'INTRO':
+      drawIntro();
+      if(just['Enter']||just['Space']){
+        screen='PLAYING'; screenTimer=0;
+      }
+      break;
+
+    case 'PLAYING':
+      updatePlayerPhysics();
+      updateItems();
+      updateHoles();
+      tickParts();
+      tickIonImplant();
+      updateDepletion();
+      checkRegionEntry();
+      tickRegionCard();
+      tickFloatTexts();
+      // Camera
+      cam.x=clamp(player.x-W*0.33, 0, 99999);
+      checkExit();
+      drawPlaying();
+      if(just['KeyP']||just['Escape']){ screen='PAUSED'; }
+      break;
+
+    case 'PAUSED':
+      drawPaused();
+      if(just['KeyP']||just['Escape']||just['Enter']){ screen='PLAYING'; }
+      break;
+
+    case 'STAGE_CLEAR':
+      tickParts(); drawStageClear();
+      if(screenTimer>80&&(just['Enter']||just['Space'])){
+        if(stageNum<3){
+          stageNum++;
+          loadStage(stageNum);
+          screen='INTRO'; screenTimer=0; introPage=0;
+        } else {
+          screen='ENDING'; screenTimer=0;
+        }
+      }
+      break;
+
+    case 'GAMEOVER':
+      drawGameOver();
+      if(screenTimer>60&&(just['Enter']||just['Space'])){
+        startGame();
+      }
+      break;
+
+    case 'ENDING':
+      drawEnding();
+      if(screenTimer>80&&(just['Enter']||just['Space'])){
+        screen='TITLE'; screenTimer=0;
+      }
+      break;
+  }
+
+  drawVirtualButtons();
+  flushJust();
+  requestAnimationFrame(loop);
+}
+
+// Init
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+loop();
+</script>
+</body>
+</html>
